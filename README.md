@@ -2,11 +2,10 @@
 
 **Current release: v0.4.0 (experimental)**
 
-An experimental KOReader reading accessibility plugin for Kobo Libra Colour
-(Kobo_monza) and Kobo Clara Colour (Kobo_spaColour). It displays small
+An experimental KOReader reading accessibility plugin for Kobo Libra Colou and Kobo Clara Colour. It displays small
 motion-responsive black dots at the left and right edges of reflowable book
 pages. The goal is to provide peripheral visual information about apparent
-acceleration, not to reproduce a proprietary interface or claim a treatment.
+acceleration, not to reproduce a proprietary interface or claim a treatment. May work on other e-readers (not tested).
 
 ## What's new in 0.4.0
 
@@ -51,7 +50,7 @@ To upgrade from an earlier version, exit KOReader, connect via USB, replace the
 motioncues.koplugin folder in .adds/koreader/plugins/ with the new folder,
 safely eject, and restart KOReader. Do not install two versions simultaneously.
 
-## Install on either Kobo
+## Install on Kobo
 
 **Storefront:** When the repository is listed, search for Motion Cues in
 Storefront's Plugins section and install the published release. For manual
@@ -234,11 +233,7 @@ The tests exercise filter math, sysfs parsing, private address constraints,
 HTTP framing, phyphox snapshot parsing, stale data, mock TCP state machine,
 margin bounds, refresh timing, menu pause, calibration-complete notification
 without a loop, and enable persistence across mocked book transitions,
-including unsupported books. They do not test actual KOReader rendering,
-hardware sensor calibration or a live phone.
-The included QR asset was generated and independently decoded by
-`tests/generate_qr.py` using libqrencode, Pillow and zbar; this script is
-for development only and is not required on Kobo.
+including unsupported books.
 
 API / technical references used:
 - KOReader device definitions: https://github.com/koreader/koreader/blob/master/frontend/device/kobo/device.lua
