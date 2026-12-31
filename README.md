@@ -14,7 +14,7 @@ acceleration, not to reproduce a proprietary interface or claim a treatment. May
 - The guide includes a **Download phyphox (QR code)** button. Scan the code
   with your phone camera to open https://phyphox.org/download/ and choose
   the App Store or Google Play.
-- Refresh limit has one **High rates drain more battery** warning. Selecting
+- Refresh limit has a **High rates drain more battery** warning. Selecting
   it still explains both increased battery drain and the recommendation
   to connect to power for longer sessions.
 
