@@ -7,7 +7,7 @@ local function check(condition, message)
     checks=checks+1
     assert(condition,message)
 end
-local function eq(a,b,message) check(a==b,(message or "values differ")..": "..tostring(a).." ~= "..tostring(b)) end
+local function eq(a,b,message) check(a==b,(message or ("values differ at "..debug.getinfo(2,"l").currentline))..": "..tostring(a).." ~= "..tostring(b)) end
 local function near(a,b,eps) check(math.abs(a-b)<eps,"unexpected numeric value: "..a.." vs "..b) end
 -- Driver format, malformed input, and networking scope.
 local x,y,z=S.parseXYZ("x: -215, y: +4, z: 1040\n")
@@ -137,6 +137,8 @@ local reader={}
 local visible=reader
 local standby,dirty,scheduled,scheduled_due=0,{},nil,nil
 local toast,toast_until,completion_count=nil,nil,0
+local modal_stack={}
+local actions={}
 local manager={}
 function manager:getElapsedTimeSinceBoot() return clock end
 function manager:getTopmostVisibleWidget()
@@ -145,32 +147,53 @@ function manager:getTopmostVisibleWidget()
 end
 function manager:isWidgetShown(w)
     if toast and clock>=toast_until then toast=nil end
-    return w==reader or (toast~=nil and w==toast)
+    if w==reader or (toast~=nil and w==toast) then return true end
+    for _,v in ipairs(modal_stack) do if v==w then return true end end
+    return false
 end
 function manager:scheduleIn(delay,task) scheduled,scheduled_due=task,clock+delay;check(delay>0) end
 function manager:unschedule(task) if scheduled==task then scheduled,scheduled_due=nil,nil end end
 function manager:preventStandby() standby=standby+1 end
 function manager:allowStandby() standby=standby-1;check(standby>=0,"standby mismatch") end
-function manager:setDirty(widget,mode,geom) eq(widget,reader);check(geom.w>0);dirty[#dirty+1]=geom end
+function manager:setDirty(widget,mode,geom)
+    check(geom.w>0)
+    if widget==reader then dirty[#dirty+1]=geom end
+end
 function manager:show(widget)
     self.shown_widget=widget
     self.message=widget.text
     if widget.toast then
         toast=widget
         toast_until=clock+widget.timeout
-        completion_count=completion_count+1
+        if widget.text=="Motion Cues: calibration complete" then completion_count=completion_count+1 end
+    elseif widget.modal then
+        modal_stack[#modal_stack+1]=widget
+        visible=widget
+        if widget.onShow then widget:onShow() end
     end
 end
-function manager:close(widget) if widget==toast then toast=nil end end
-local screen={rotation=0}
-function screen:getWidth() return 1264 end
-function screen:getHeight() return 1680 end
+function manager:close(widget)
+    if widget==toast then toast=nil end
+    for i,v in ipairs(modal_stack) do
+        if v==widget then
+            table.remove(modal_stack,i)
+            visible=modal_stack[#modal_stack] or reader
+            if widget.onCloseWidget then widget:onCloseWidget() end
+            break
+        end
+    end
+end
+function manager:nextTick(fn) fn() end
+local screen={rotation=0,w=1264,h=1680}
+function screen:getWidth() return self.w end
+function screen:getHeight() return self.h end
 function screen:getRotationMode() return self.rotation end
+function screen:scaleBySize(n) return n*2 end
 local device={model="Kobo_monza",screen=screen}
 package.preload["device"]=function() return device end
 package.preload["ui/uimanager"]=function() return manager end
 package.preload["ui/geometry"]=function() return {new=function(_,r)return r end} end
-package.preload["ffi/blitbuffer"]=function() return {COLOR_BLACK=0} end
+package.preload["ffi/blitbuffer"]=function() return {COLOR_BLACK=0,COLOR_WHITE=255,COLOR_LIGHT_GRAY=180} end
 package.preload["ui/time"]=function() return {to_number=function(n)return n end} end
 package.preload["logger"]=function() return {warn=function(...) error(table.concat({...}," ")) end} end
 package.preload["gettext"]=function() return function(s)return s end end
@@ -186,6 +209,24 @@ package.preload["ui/widget/container/widgetcontainer"]=function()
         return class
     end}
 end
+package.preload["ui/widget/container/inputcontainer"]=function()
+    return require("ui/widget/container/widgetcontainer")
+end
+package.preload["ui/gesturerange"]=function() return {new=function(_,d)return d end} end
+package.preload["ui/font"]=function() return {getFace=function(_,_,n)return {size=n*2} end} end
+package.preload["ui/widget/textwidget"]=function()
+    return {new=function(_,w)
+        function w:getSize() return {w=math.min(self.max_width or 10000,math.floor(#self.text*self.face.size*0.48)),h=self.face.size+3} end
+        function w:paintTo(bb,x,y)
+            local d=self:getSize()
+            check(x>=0 and y>=0 and x+d.w<=screen:getWidth() and y+d.h<=screen:getHeight(),"text within screen")
+        end
+        function w:free() end
+        return w
+    end}
+end
+package.preload["dispatcher"]=function() return {registerAction=function(_,name,a) actions[name]=a end} end
+package.preload["ui/widget/buttondialog"]=function() return {new=function(_,d)d.kind="buttons";return d end} end
 local saved={}
 local function copy(t)
     local out={}
@@ -212,50 +253,123 @@ local plugin=Plugin:new{ui=reader}
 eq(plugin.config.source,"local")
 local items={};plugin:addToMainMenu(items);check(items.motioncues~=nil)
 eq(items.motioncues.sorting_hint,"tools","wrench menu")
-local function find_item(list,text)
-    for _,it in ipairs(list) do
-        if it.text==text then return it end
-        if it.sub_item_table then local found=find_item(it.sub_item_table,text); if found then return found end end
+eq(items.motioncues.text,"Motion Cues")
+eq(items.motioncues.sub_item_table,nil,"wrench opens direct popup")
+eq(plugin.config.fps,4,"default refresh")
+eq(actions.motioncues_toggle.event,"ToggleMotionKues")
+eq(actions.motioncues_menu.event,"ShowMotionKues")
+check(actions.motioncues_toggle.reader and actions.motioncues_menu.reader,"reader gesture actions")
+items.motioncues.callback()
+local popup=assert(plugin.popup)
+eq(visible,popup)
+local function tap(rect,x)
+    popup:onKuesTap(nil,{pos={x=x or rect.x+math.floor(rect.w/2),y=rect.y+math.floor(rect.h/2)}})
+end
+local canvas={paintRect=function(_,x,y,w,h)
+    check(x>=0 and y>=0 and x+w<=screen:getWidth() and y+h<=screen:getHeight(),"popup rect within screen")
+end,paintCircle=function(_,x,y,r)
+    check(x-r>=0 and y-r>=0 and x+r<screen:getWidth() and y+r<screen:getHeight(),"popup circle within screen")
+end}
+popup:paintTo(canvas,0,0)
+local controls=require("motioncues_controls")
+local l=popup.layout_data
+for _,row in ipairs(l.sliders) do
+    for i,v in ipairs(row.spec.values) do
+        tap(row.hit,controls.tick(row.spec,i,row.left,row.right))
+        eq(plugin.config[row.spec.key],v,"slider snaps to preset")
+    end
+    eq(controls.snap(row.spec,row.left-100,row.left,row.right),row.spec.values[1])
+    eq(controls.snap(row.spec,row.right+100,row.left,row.right),row.spec.values[#row.spec.values])
+end
+local fps=l.sliders[1]
+popup:onKuesTouch(nil,{pos={x=fps.left,y=fps.track_y}})
+popup:onKuesPan(nil,{pos={x=fps.right,y=fps.track_y}})
+popup:onKuesPanRelease(nil,{pos={x=fps.right,y=fps.track_y}})
+eq(plugin.config.fps,20,"drag to rightmost stop")
+popup:onKuesTouch(nil,{pos={x=fps.right,y=fps.track_y}})
+popup:onKuesSwipe(nil,{pos={x=fps.right,y=fps.track_y},direction="west",distance=fps.right-fps.left})
+eq(plugin.config.fps,2,"quick swipe left")
+tap(fps.hit,controls.tick(fps.spec,2,fps.left,fps.right))
+eq(plugin.config.fps,4)
+local sizes=l.sliders[2]
+tap(sizes.hit,controls.tick(sizes.spec,2,sizes.left,sizes.right))
+local gains=l.sliders[3]
+tap(gains.hit,controls.tick(gains.spec,2,gains.left,gains.right))
+eq(plugin:_setQuickValue("fps",7),false,"reject invented rate")
+eq(plugin:_setQuickValue("size",6),false,"reject invented size")
+eq(plugin:_setQuickValue("gain",0.9),false,"reject invented sensitivity")
+tap(l.warning)
+check(manager.message:find("power source",1,true)~=nil,"charging recommendation")
+tap(l.advanced)
+local advanced=assert(plugin.advanced_dialog)
+eq(popup.page,advanced)
+eq(visible,popup,"advanced stays in original popup")
+popup:paintTo(canvas,0,0)
+check(l.warning.y>=l.sliders[1].region.y+l.sliders[1].region.h-1)
+check(l.warning.y+l.warning.h<=l.sliders[2].region.y+1)
+local function button(dialog,phrase)
+    for _,row in ipairs(dialog.buttons) do for _,v in ipairs(row) do
+        if v.text:find(phrase,1,true) then return v end
+    end end
+    error("missing button "..phrase)
+end
+button(advanced,"Direction / phone mounting").callback()
+button(plugin.advanced_dialog,"Invert horizontal").callback()
+eq(plugin.config.invert_x,true)
+button(plugin.advanced_dialog,"Invert horizontal").callback()
+eq(plugin.config.invert_x,false)
+button(plugin.advanced_dialog,"Back").callback()
+button(plugin.advanced_dialog,"Phone setup / download").callback()
+eq(visible,popup)
+local all={}
+while true do
+    local guide=popup.page
+    for _,line in ipairs(guide.lines) do all[#all+1]=line end
+    popup:paintTo(canvas,0,0)
+    local ok,nextbutton=pcall(button,guide,"Next →")
+    if not ok then break end
+    nextbutton.callback()
+end
+local guide_text=table.concat(all," ")
+for _,phrase in ipairs({"Acceleration with g","Remote Access","Phone address","calibration-complete","personal hotspot","trusted network","foreground"}) do
+    check(guide_text:find(phrase,1,true)~=nil,"phone guide missing "..phrase)
+end
+button(popup.page,"Download phyphox (QR code)").callback()
+eq(popup.page.qr,true);eq(visible,popup)
+popup:paintTo(canvas,0,0)
+button(popup.page,"Back to phone setup").callback()
+button(popup.page,"Back").callback()
+local original_address=plugin.config.address
+button(popup.page,"Phone address").callback()
+button(popup.page,"Clear").callback()
+button(popup.page,"Save").callback()
+check(popup.page.lines[2]:find("Invalid",1,true)~=nil)
+for digit in ("192.168.1.20:8080"):gmatch(".") do
+    for _,row in ipairs(popup.page.buttons) do
+        local found=false
+        for _,v in ipairs(row) do if v.text==digit then v.callback();found=true;break end end
+        if found then break end
     end
 end
-local function item(text)
-    return assert(find_item(items.motioncues.sub_item_table,text),"Missing menu item "..text)
-end
-local enable=item("Enable motion cues")
-local simulation=item("Simulated movement (test mode)")
-local advanced=item("Advanced options")
-check(find_item(advanced.sub_item_table,"Simulated movement (test mode)")==simulation)
-check(find_item(advanced.sub_item_table,"Direction / phone mounting")~=nil)
-local warning=item("High rates drain more battery")
-eq(#item("Refresh limit").sub_item_table,9,"one warning plus eight refresh limits")
-check(find_item(item("Refresh limit").sub_item_table,"Plug in for longer sessions")==nil,"no duplicate warning")
-warning.callback()
-check(manager.message:find("power source",1,true)~=nil,"charging recommendation")
-local phone_setup=item("Phone setup / download")
-check(find_item(advanced.sub_item_table,"Phone setup / download")==phone_setup)
-phone_setup.callback()
-local guide=manager.shown_widget
-eq(guide.kind,"guide")
-for _,phrase in ipairs({"Acceleration with g","Remote Access","Phone address","calibration-complete","personal hotspot","trusted network","foreground"}) do
-    check(guide.text:find(phrase,1,true)~=nil,"phone guide missing "..phrase)
-end
-eq(guide.buttons_table[1][1].text,"Download phyphox (QR code)")
-guide.buttons_table[1][1].callback()
-local qrviewer=manager.shown_widget
-eq(qrviewer.kind,"qr-image")
-eq(qrviewer.file,"motioncues.koplugin/phyphox-download.png")
-eq(qrviewer.caption,"https://phyphox.org/download/")
-local qrfile=assert(io.open(qrviewer.file,"rb"))
-eq(qrfile:read(8),"\137PNG\r\n\26\n")
-qrfile:close()
--- Legacy fallback generates an equivalent QR from the same official URL.
-plugin.path="missing-dir"
-guide.buttons_table[1][1].callback()
-eq(manager.shown_widget.kind,"native-qr")
-eq(manager.shown_widget.text,"https://phyphox.org/download/")
-plugin.path=Plugin.path
-guide.buttons_table[2][1].callback()
+popup:paintTo(canvas,0,0)
+button(popup.page,"Save").callback()
+eq(plugin.config.address,"http://192.168.1.20:8080")
+plugin:_setAdvanced("address",original_address,false)
+button(popup.page,"About / setup").callback()
+eq(visible,popup);popup:paintTo(canvas,0,0)
+button(popup.page,"Back").callback()
 eq(plugin.enabled,false,"opening help must not change enabling")
+button(plugin.advanced_dialog,"Back to quick settings").callback()
+eq(visible,popup)
+eq(popup.page,nil)
+tap(l.close);eq(plugin.popup,nil);eq(visible,reader)
+-- Test direct gesture popup does not duplicate, and outside tap dismisses.
+plugin:onShowMotionKues();local opened=plugin.popup
+plugin:onShowMotionKues();eq(plugin.popup,opened)
+opened:onKuesTap(nil,{pos={x=0,y=0}});eq(plugin.popup,nil)
+-- Keep regression tests using the same production control methods.
+local enable={callback=function() plugin:_toggle() end,checked_func=function() return plugin.enabled end}
+local simulation={callback=function() plugin:_preview() end,checked_func=function() return plugin.enabled and plugin.preview end}
 local function advance(seconds)
     local finish=clock+seconds
     while scheduled and scheduled_due<=finish+0.0000001 do
@@ -298,7 +412,6 @@ check(plugin.enabled and plugin.preview and plugin.running,"simulation remains e
 eq(completion_count,before_simulation,"simulation never claims calibration completed")
 -- Higher refresh choices must be accepted and the scheduler must honor
 -- their deadline, not quantize every choice to 50ms.
-local refresh=item("Refresh limit").sub_item_table
 local draws=0
 local orig_tick=plugin._tick
 plugin._tick=function(self)
@@ -307,16 +420,13 @@ plugin._tick=function(self)
     if self.last_draw and self.last_draw~=old then draws=draws+1 end
 end
 for _,fps in ipairs({2,4,6,8,10,12,15,20}) do
-    local selected
-    for _,it in ipairs(refresh) do if it.text:match("^"..fps.." Hz") then selected=it end end
-    check(selected~=nil,"refresh choice "..fps)
-    selected.callback();eq(plugin.config.fps,fps);check(selected.checked_func())
+    plugin:_setQuickValue("fps",fps)
+    eq(plugin.config.fps,fps)
     plugin.last_draw=nil;draws=0
     advance(2)
     check(draws>=fps*2-2 and draws<=fps*2+1,"unexpected scheduling at "..fps.." Hz: "..draws)
 end
-local sizes=item("Dot size").sub_item_table
-sizes[4].callback();eq(plugin.config.size,12)
+plugin:_setQuickValue("size",12);eq(plugin.config.size,12)
 advance(.5);eq(plugin.points[1].r,12)
 plugin:onSuspend();eq(standby,0);check(plugin.enabled and plugin.preview)
 plugin:onResume();eq(standby,1);advance(.5);check(plugin.points~=nil and simulation.checked_func())
@@ -342,5 +452,51 @@ clara:save();clara:_restart();eq(standby,1);check(clara.phone~=nil)
 for i=1,55 do response_doc=snapshot(i*.05,true);step(1) end
 check(clara.points~=nil,"phone mock produces cues")
 clara:onCloseDocument();eq(standby,0);eq(scheduled,nil)
+-- Explicit gesture toggle and popup while reading, with persistence.
+device.model="Kobo_monza"
+saved.motioncues_v1={enabled=false,source="local",fps=12,size=7,gain=1.6}
+local gest=Plugin:new{ui=reader}
+eq(gest.config.fps,12,"upgrade preserves explicit rate")
+eq(gest.config.size,7);eq(gest.config.gain,1.6)
+gest:onToggleMotionKues();check(gest.enabled and gest.running)
+eq(manager.message,"Motion Cues enabled")
+advance(3)
+gest:onShowMotionKues()
+local gp=gest.popup;check(gp~=nil);eq(gest.points,nil)
+local reads_before=native_reads
+advance(1.5);eq(native_reads,reads_before,"no sampling with popup visible")
+local row=gp.layout_data.sliders[1]
+gp:onKuesTap(nil,{pos={x=controls.tick(row.spec,2,row.left,row.right),y=row.track_y}})
+eq(gest.config.fps,4)
+gp:onClose();eq(gest.popup,nil);advance(2);check(gest.points~=nil)
+gest:onToggleMotionKues();eq(gest.enabled,false);eq(gest.points,nil);eq(standby,0)
+gest:onShowMotionKues();gest:onSuspend();eq(gest.popup,nil);eq(standby,0)
+gest:onResume();gest:onCloseDocument()
+-- Layout bounds and all slider stops at both target sizes/orientations.
+for _,dim in ipairs({{1072,1448},{1264,1680},{1448,1072},{1680,1264}}) do
+    screen.w,screen.h=dim[1],dim[2]
+    local mock=assert(require("motioncues_popup"):new{plugin=gest})
+    mock:paintTo(canvas,0,0)
+    local lay=mock.layout_data
+    check(lay.panel.x>=0 and lay.panel.y>=0 and lay.panel.x+lay.panel.w<=dim[1] and lay.panel.y+lay.panel.h<=dim[2])
+    for _,r in ipairs(lay.sliders) do
+        for i,v in ipairs(r.spec.values) do
+            eq(controls.snap(r.spec,controls.tick(r.spec,i,r.left,r.right),r.left,r.right),v)
+        end
+    end
+end
+screen.w,screen.h=1264,1680
+saved.motioncues_v1={enabled=false,source="local",fps=4}
+local pm=Plugin:new{ui=reader}
+pm:onShowMotionKues()
+local pmp=assert(pm.popup)
+local t=pmp.layout_data.toggle
+local event={pos={x=t.x+math.floor(t.w/2),y=t.y+math.floor(t.h/2)}}
+pmp:onKuesTap(nil,event);eq(pm.enabled,true);check(pm.running)
+advance(.5);eq(pm.points,nil);eq(standby,0)
+pmp:onKuesTap(nil,event);eq(pm.enabled,false);eq(pm.running,false)
+eq(saved.motioncues_v1.enabled,false)
+pmp:onClose();eq(pm.popup,nil)
+pm:onCloseDocument()
 S.findLocal,S.readLocal=old_find,old_read
-print("PASS: "..checks.." assertions across filter, sensor parsing, HTTP, geometry, phone transport, calibration toast, menu pause, and persistent lifecycle.")
+print("PASS: "..checks.." assertions across filter, sensor parsing, HTTP, geometry, phone transport, calibration toast, slider stops, popup menu pause, gestures, and persistent lifecycle.")

@@ -10,6 +10,7 @@ local _ = require("gettext")
 local Filter = require("motioncues_filter")
 local Sources = require("motioncues_sources")
 local Overlay = require("motioncues_overlay")
+local Controls = require("motioncues_controls")
 
 local MotionCues = WidgetContainer:extend{
     name = "motioncues",
@@ -35,9 +36,9 @@ function MotionCues:init()
         enabled=settings.enabled==true,
         source=validChoice(settings.source,{"local","phone"},self.libra and "local" or "phone"),
         address=type(settings.address)=="string" and settings.address or "",
-        fps=validChoice(settings.fps,{2,4,6,8,10,12,15,20},4),
-        size=validChoice(settings.size,{3,5,7,12},5),
-        gain=validChoice(settings.gain,{0.65,1,1.6},1),
+        fps=Controls.value(Controls.by_key.fps,settings.fps),
+        size=Controls.value(Controls.by_key.size,settings.size),
+        gain=Controls.value(Controls.by_key.gain,settings.gain),
         count=validChoice(settings.count,{3,4,5},4),
         waveform=validChoice(settings.waveform,{"fast","ui"},"fast"),
         invert_x=settings.invert_x==true,
@@ -77,6 +78,7 @@ function MotionCues:init()
         self.status="ReaderView API unavailable"
     end
     self.ui.menu:registerToMainMenu(self)
+    self:onDispatcherRegisterActions()
 end
 function MotionCues:save()
     G_reader_settings:saveSetting(KEY,self.config)
@@ -354,52 +356,26 @@ function MotionCues:_calibrate()
     self.status="Calibrating (hold still)"
     if self.enabled and not self.running then self:_start(true) end
 end
-function MotionCues:_addressDialog(menu)
-    local InputDialog=require("ui/widget/inputdialog")
-    local dialog
-    dialog=InputDialog:new{
-        title="phyphox phone address",
-        input=self.config.address,
-        input_hint="http://172.20.10.1 or 192.168.1.20:8080",
-        description="Enter the address shown by phyphox Remote access on the phone. A private IPv4 address is required.",
-        buttons={{
-            {text=_("Cancel"),id="close",callback=function() UIManager:close(dialog) end},
-            {text=_("Save"),is_enter_default=true,callback=function()
-                local ip,port=Sources.address(dialog:getInputText())
-                if not ip then notify("Use a private IPv4 address, optionally with a port. Example: 192.168.1.20:8080"); return end
-                self.config.address="http://"..ip..(port==80 and "" or ":"..port)
-                self:save()
-                UIManager:close(dialog)
-                if self.enabled and self.config.source=="phone" then self:_restart() end
-                if menu and menu.updateItems then menu:updateItems() end
-            end},
-        }},
-    }
-    UIManager:show(dialog)
-    dialog:onShowKeyboard()
-end
-function MotionCues:_choice(key, choices, restart)
-    local list={}
-    for _,item in ipairs(choices) do
-        local value,label=item[1],item[2]
-        list[#list+1]={
-            text=label,
-            checked_func=function() return self.config[key]==value end,
-            keep_menu_open=true,
-            callback=function()
-                self.config[key]=value
-                self:save()
-                if restart and self.enabled then self:_restart() end
-            end,
-        }
+function MotionCues:_addressDialog()
+    local value=(self.config.address or ""):gsub("^http://", ""):gsub("/$", "")
+    local function render(error_text)
+        local rows={}
+        local function key(label,fn) return {text=label,callback=fn} end
+        for _,digits in ipairs({{"1","2","3"},{"4","5","6"},{"7","8","9"},{".","0",":"}}) do
+            local row={}
+            for _,digit in ipairs(digits) do local d=digit; row[#row+1]=key(d,function() if #value<21 then value=value..d end;render() end) end
+            rows[#rows+1]=row
+        end
+        rows[#rows+1]={key("Clear",function() value="";render() end),key("⌫ Delete",function() value=value:sub(1,-2);render() end)}
+        rows[#rows+1]={key("← Back",function() self:_showAdvanced() end),key("Save",function()
+            local ip,port=Sources.address(value)
+            if not ip then render("Invalid private IPv4 address or port.");return end
+            self:_setAdvanced("address","http://"..ip..(port==80 and "" or ":"..port),self.config.source=="phone")
+            self:_showAdvanced()
+        end)}
+        self:_buttonDialog("Phone address",rows,{lines={"http://"..value.."_",error_text or "Enter the address shown in phyphox.","Example: 192.168.1.20:8080"},offset=125,step=54,button_height=45})
     end
-    return list
-end
-function MotionCues:_invert(key,label)
-    return {text=label,checked_func=function() return self.config[key] end,
-        keep_menu_open=true,callback=function()
-            self.config[key]=not self.config[key]; self:save()
-        end}
+    render()
 end
 local PHYPHOX_DOWNLOAD = "https://phyphox.org/download/"
 local PHONE_SETUP = [[1. Download phyphox (free) on your iPhone or Android phone. Use the download QR code below.
@@ -412,108 +388,208 @@ local PHONE_SETUP = [[1. Download phyphox (free) on your iPhone or Android phone
 
 5. In KOReader, open a book and go to Tools > Motion Cues > Advanced options. Choose Phone (phyphox) under Motion source, enter the address under Phone address, and turn off Simulated movement if it is on.
 
-6. Return to Motion Cues and enable it if it is not already enabled. Close the menu. Keep the phone still in a stable position, preferably parallel to the Kobo with both screens facing the same direction. Wait for the calibration-complete notification.
+6. Return to the Motion Cues popup and tap the ON/OFF button if it is off. Close the menu. Keep the phone still in a stable position, preferably parallel to the Kobo with both screens facing the same direction. Wait for the calibration-complete notification.
 
 7. Keep phyphox in the foreground, the phone awake, and Kobo Wi-Fi enabled while reading. If disconnected, check the address and network and start the experiment again.
 
 When finished, disable Motion Cues, stop the experiment, and turn off Remote Access. Remote Access is unencrypted: use only your own trusted network. Only read as a passenger.
 
 Libra Colour: the onboard accelerometer works without phyphox or Wi-Fi. Clara Colour: use the phone for real motion data.]]
-function MotionCues:_showPhyphoxQR()
-    -- The packaged, scan-verified QR image is generated offline and includes
-    -- a generous quiet zone. Use the native image viewer across KOReader
-    -- versions; retain its QR renderer as a fallback if the asset is missing.
-    local path=self.path and (self.path.."/phyphox-download.png")
-    local file=path and io.open(path,"rb")
-    if file then
-        file:close()
-        local ok,viewer=pcall(function()
-            return require("ui/widget/imageviewer"):new{
-                file=path,
-                title_text="Scan to download phyphox",
-                caption=PHYPHOX_DOWNLOAD,
-                caption_visible=true,
-                with_title_bar=true,
-            }
-        end)
-        if ok and viewer then UIManager:show(viewer); return end
+-- Paginated text avoids stacking viewers and fits both orientations.
+function MotionCues:_showTextPage(title,body,back,extra,page)
+    local lines={}
+    for paragraph in (body.."\n"):gmatch("([^\n]*)\n") do
+        local line=""
+        for word in paragraph:gmatch("%S+") do
+            if #line+#word+1>44 and #line>0 then lines[#lines+1]=line;line="" end
+            line=line=="" and word or line.." "..word
+        end
+        lines[#lines+1]=line
     end
-    local ok,qr=pcall(function()
-        return require("ui/widget/qrmessage"):new{
-            title="Download phyphox",
-            text=PHYPHOX_DOWNLOAD,
-        }
-    end)
-    if ok and qr then UIManager:show(qr)
-    else notify("Download phyphox (free):\n"..PHYPHOX_DOWNLOAD) end
+    local count=12
+    local total=math.max(1,math.ceil(#lines/count))
+    page=page or 1
+    local visible={}
+    for i=(page-1)*count+1,math.min(page*count,#lines) do visible[#visible+1]=lines[i] end
+    local nav={}
+    if page>1 then nav[#nav+1]={text="← Previous",callback=function() self:_showTextPage(title,body,back,extra,page-1) end} end
+    if page<total then nav[#nav+1]={text="Next →",callback=function() self:_showTextPage(title,body,back,extra,page+1) end} end
+    local rows={}
+    if #nav>0 then rows[#rows+1]=nav end
+    if extra then rows[#rows+1]={extra} end
+    rows[#rows+1]={{text="← Back",callback=back}}
+    self:_buttonDialog(title.." ("..page.."/"..total..")",rows,{lines=visible,offset=330,step=42,button_height=36})
+end
+function MotionCues:_showPhyphoxQR()
+    self:_buttonDialog("Download phyphox",{{{text="← Back to phone setup",callback=function() self:_showPhoneSetup() end}}},{qr=true,offset=395,button_height=46})
 end
 function MotionCues:_showPhoneSetup()
-    local TextViewer=require("ui/widget/textviewer")
-    local guide
-    guide=TextViewer:new{
-        title="Phone motion setup",
-        text=PHONE_SETUP,
-        show_menu=false,
-        buttons_table={
-            {{text="Download phyphox (QR code)",callback=function() self:_showPhyphoxQR() end}},
-            {{text="Close",callback=function() UIManager:close(guide) end}},
-        },
-    }
-    UIManager:show(guide)
+    self:_showTextPage("Phone setup / download",PHONE_SETUP,function() self:_showAdvanced() end,{text="Download phyphox (QR code)",callback=function() self:_showPhyphoxQR() end})
 end
 local BATTERY_WARNING = "Higher refresh rates increase battery drain. For longer reading sessions, connecting your Kobo to a power source is recommended. Actual display speed depends on the e-ink panel and waveform."
-function MotionCues:addToMainMenu(menu_items)
+function MotionCues:_showBatteryWarning() notify(BATTERY_WARNING) end
+function MotionCues:_showStatus() notify(self.status) end
+function MotionCues:_requestCalibration()
+    if self.enabled then self:_calibrate()
+    else notify("Enable Motion Cues first. Calibration also runs automatically when opening a supported book.") end
+end
+function MotionCues:_setQuickValue(key,value)
+    local spec=Controls.by_key[key]
+    if not spec then return false end
+    -- Reject arbitrary values; both slider and stored config use the same stops.
+    if Controls.value(spec,value)~=value or self.config[key]==value then return false end
+    self.config[key]=value
+    self:save()
+    self.quick_settings_dirty=true
+    -- The next reader tick uses the new speed/size/gain, no restart or
+    -- recalibration required. While the popup is open cues remain paused.
+    self.last_draw=nil
+    return true
+end
+function MotionCues:_flushQuickSettings()
+    if self.quick_settings_dirty then
+        self.quick_settings_dirty=false
+        if G_reader_settings.flush then G_reader_settings:flush() end
+    end
+end
+function MotionCues:onDispatcherRegisterActions()
     if not self.supported then return end
+    local ok,Dispatcher=pcall(require,"dispatcher")
+    if not ok or not Dispatcher.registerAction then return end
+    Dispatcher:registerAction("motioncues_toggle",{
+        category="none",event="ToggleMotionKues",title=_("Motion Cues: toggle"),reader=true,
+    })
+    Dispatcher:registerAction("motioncues_menu",{
+        category="none",event="ShowMotionKues",title=_("Motion Cues: open settings"),reader=true,
+    })
+end
+function MotionCues:onToggleMotionKues()
+    if not self.supported or self.closed or self.suspended then return end
+    self:_toggle()
+    if self.popup and UIManager:isWidgetShown(self.popup) then self.popup:_redraw() end
+    -- Brief native toast for a gesture, without treating it as a pause.
+    -- Skip if enabling failed so we don't mask the explanatory dialog.
+    if not self.enabled or self.running then
+        self:_clearCalibrationToast()
+        local toast=require("ui/widget/notification"):new{
+            text=self.enabled and "Motion Cues enabled" or "Motion Cues disabled",
+            timeout=1.5,toast=true,
+        }
+        self.calibration_toast=toast
+        UIManager:show(toast)
+    end
+    return true
+end
+function MotionCues:onShowMotionKues()
+    if not self.supported or self.closed or self.suspended then return end
+    if self.popup and UIManager:isWidgetShown(self.popup) then return true end
+    local ok,popup=pcall(function()
+        return require("motioncues_popup"):new{plugin=self}
+    end)
+    if not ok then
+        logger.warn("Motion Cues popup:",tostring(popup))
+        notify("Unable to open Motion Cues settings. Check KOReader crash.log.")
+        return true
+    end
+    self.popup=popup
+    -- Start menu pause immediately so dots never animate over the dialog.
+    self:_setPoints(nil,"ui")
+    UIManager:show(popup)
+    return true
+end
+function MotionCues:_closeAdvanced()
+    self.advanced_dialog=nil
+    if self.popup then self.popup:setPage(nil) end
+end
+function MotionCues:_buttonDialog(title,rows,options)
+    if self.popup then
+        self.popup:setPage(title,rows,options)
+        self.advanced_dialog=self.popup.page
+    end
+end
+function MotionCues:_setAdvanced(key,value,restart)
+    self.config[key]=value
+    self:save()
+    if G_reader_settings.flush then G_reader_settings:flush() end
+    if restart and self.enabled then self:_restart() end
+end
+function MotionCues:_showChoiceDialog(title,key,choices,restart,back)
+    local rows={}
+    for _,c in ipairs(choices) do
+        local value,label=c[1],c[2]
+        rows[#rows+1]={{text=(self.config[key]==value and "✓ " or "")..label,
+            callback=function()
+                self:_setAdvanced(key,value,restart)
+                back()
+            end}}
+    end
+    rows[#rows+1]={{text="← Back",callback=back}}
+    self:_buttonDialog(title,rows)
+end
+function MotionCues:_showDirection()
+    local function invert(key,label)
+        return {text=label..(self.config[key] and ": ON" or ": OFF"),
+            callback=function()
+                self:_setAdvanced(key,not self.config[key],false)
+                self:_showDirection()
+            end}
+    end
+    self:_buttonDialog("Direction / phone mounting",{
+        {invert("invert_x","Invert horizontal")},
+        {invert("invert_y","Invert vertical")},
+        {invert("invert_z","Invert expansion / contraction")},
+        {{text="Phone orientation offset",callback=function()
+            self:_showChoiceDialog("Phone orientation offset","phone_rotation",{{0,"0°"},{1,"90° clockwise"},{2,"180°"},{3,"90° counterclockwise"}},true,function() self:_showDirection() end)
+        end}},
+        {{text="← Back",callback=function() self:_showAdvanced() end}},
+    })
+end
+function MotionCues:_showAbout()
+    self:_showTextPage("About / setup","Motion Cues 0.5.0 (experimental)\n\nLibra Colour: choose onboard accelerometer. Clara Colour: use Advanced options > Phone setup / download for Wi-Fi instructions.\n\nAssign Motion Cues: toggle or Motion Cues: open settings in KOReader Gesture Manager > Reader actions. No gestures are assigned automatically.\n\nThe enable setting is remembered across books and KOReader restarts. Cues pause in menus and on suspend. Only use while a passenger. Motion sickness benefit is untested.",function() self:_showAdvanced() end)
+end
+function MotionCues:_showAdvanced()
+    local back=function() self:_showAdvanced() end
     local sources={{"phone","Phone (phyphox)"}}
     if self.libra then table.insert(sources,1,{"local","Onboard accelerometer (offline)"}) end
-    local refresh=self:_choice("fps",{{2,"2 Hz - low"},{4,"4 Hz - balanced"},{6,"6 Hz"},{8,"8 Hz"},{10,"10 Hz"},{12,"12 Hz"},{15,"15 Hz - experimental (higher drain)"},{20,"20 Hz - experimental (higher drain)"}})
-    table.insert(refresh,1,{
-        text="High rates drain more battery",
-        keep_menu_open=true,
-        help_text=BATTERY_WARNING,
-        callback=function() notify(BATTERY_WARNING) end,
-        separator=true,
+    self:_buttonDialog("Motion Cues • Advanced",{
+        {{text="Phone setup / download",callback=function() self:_showPhoneSetup() end}},
+        {{text="Motion source",callback=function()
+            self:_showChoiceDialog("Motion source","source",sources,true,back)
+        end},{text="Phone address",callback=function() self:_addressDialog() end}},
+        {{text="Simulated movement: "..(self.preview and "ON" or "OFF"),callback=function()
+            self:_preview();back()
+        end}},
+        {{text="Dots per edge",callback=function()
+            self:_showChoiceDialog("Dots per edge","count",{{3,"3"},{4,"4"},{5,"5"}},false,back)
+        end},{text="Refresh mode",callback=function()
+            self:_showChoiceDialog("Refresh mode","waveform",{{"fast","Fast (monochrome)"},{"ui","UI (quality, may be slower)"}},false,back)
+        end}},
+        {{text="Direction / phone mounting",callback=function() self:_showDirection() end}},
+        {{text="About / setup",callback=function() self:_showAbout() end}},
+        {{text="← Back to quick settings",callback=function() self:_closeAdvanced() end}},
     })
+end
+function MotionCues:addToMainMenu(menu_items)
+    if not self.supported then return end
+    -- Same internal menu key preserves user/menu ordering; tap opens directly.
     menu_items.motioncues={
         text="Motion Cues",
         sorting_hint="tools",
-        sub_item_table={
-            {text="Enable motion cues",checked_func=function() return self.enabled end,
-                help_text="Remember this setting across books. Motion Cues only runs on supported reading pages.",
-                callback=function() self:_toggle() end},
-            {text_func=function() return "Status: "..self.status end,
-                keep_menu_open=true,callback=function() notify(self.status) end},
-            {text="Calibrate (keep still)",callback=function()
-                if self.enabled then self:_calibrate() else notify("Enable Motion Cues first. Calibration also runs automatically when opening a supported book.") end
-            end},
-            {text="Refresh limit",help_text=BATTERY_WARNING,sub_item_table=refresh},
-            {text="Dot size",sub_item_table=self:_choice("size",{{3,"Small"},{5,"Medium"},{7,"Large"},{12,"Extra large (24 px diameter max)"}})},
-            {text="Sensitivity",sub_item_table=self:_choice("gain",{{0.65,"Low"},{1,"Normal"},{1.6,"High"}})},
-            {text="Advanced options",sub_item_table={
-                {text="Phone setup / download",keep_menu_open=true,
-                    callback=function() self:_showPhoneSetup() end},
-                {text="Motion source",sub_item_table=self:_choice("source",sources,true)},
-                {text_func=function() return "Phone address: "..(self.config.address=="" and "Not set" or self.config.address) end,
-                    keep_menu_open=true,callback=function(menu) self:_addressDialog(menu) end},
-                {text="Simulated movement (test mode)",checked_func=function() return self.enabled and self.preview end,
-                    callback=function() self:_preview() end},
-                {text="Dots per edge",sub_item_table=self:_choice("count",{{3,"3"},{4,"4"},{5,"5"}})},
-                {text="Refresh mode",sub_item_table=self:_choice("waveform",{{"fast","Fast (monochrome)"},{"ui","UI (quality, may be slower)"}})},
-                {text="Direction / phone mounting",sub_item_table={
-                    self:_invert("invert_x","Invert horizontal"),
-                    self:_invert("invert_y","Invert vertical"),
-                    self:_invert("invert_z","Invert expansion / contraction"),
-                    {text="Phone sensor orientation offset",sub_item_table=self:_choice("phone_rotation",{{0,"0°"},{1,"90° clockwise"},{2,"180°"},{3,"90° counterclockwise"}},true)},
-                }},
-                {text="About / setup",callback=function()
-                    notify("Motion Cues 0.4.0 (experimental)\n\nLibra Colour: choose onboard accelerometer. Clara Colour: use Advanced options > Phone setup / download for instructions and a phyphox download QR code.\n\nThe main enable setting is remembered across books and KOReader restarts. Simulated movement is temporary and resets when closing a book. Cues pause in menus and on suspend. Disable after each trip; continuous sampling reduces battery life. Only use while a passenger. Motion sickness benefit is untested.")
-                end},
-            }},
-        },
+        callback=function()
+            if UIManager.nextTick then UIManager:nextTick(function() self:onShowMotionKues() end)
+            else self:onShowMotionKues() end
+        end,
     }
+end
+function MotionCues:_closeSettings()
+    self:_closeAdvanced()
+    if self.popup and UIManager:isWidgetShown(self.popup) then UIManager:close(self.popup) end
+    self.popup=nil
+    self:_flushQuickSettings()
 end
 function MotionCues:onSuspend()
     self.suspended=true
+    self:_closeSettings()
     self:_stop(false)
 end
 function MotionCues:onResume()
@@ -523,6 +599,7 @@ end
 function MotionCues:onCloseDocument()
     if self.closed then return end
     self.closed=true
+    self:_closeSettings()
     -- Drop only this reader's runtime state, not config.enabled.
     self.enabled,self.preview=false,false
     self:_stop(false)
