@@ -8,11 +8,6 @@ motion-responsive black dots at the left and right edges of reflowable book
 pages. The goal is to provide peripheral visual information about apparent
 acceleration, not to reproduce a proprietary interface or claim a treatment.
 
-**Prototype:** code and simulated lifecycle are tested on desktop Lua, but
-neither Kobo model, a live phyphox connection, nor the e-ink refresh performance
-has been tested on physical hardware. The motion-sickness benefit is unknown.
-Use as a passenger only. Stop if the cues worsen discomfort.
-
 ## What's new in 0.4.0
 
 - **Advanced options → Phone setup / download** opens an in-app, scrollable
