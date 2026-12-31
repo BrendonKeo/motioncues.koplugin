@@ -9,12 +9,11 @@ acceleration, not to reproduce a proprietary interface or claim a treatment. May
 
 ## What's new in 0.4.0
 
-- **Advanced options → Phone setup / download** opens an in-app, scrollable
+- **Advanced options → Phone setup / download** opens an in-app
   guide to connecting phyphox to Motion Cues.
 - The guide includes a **Download phyphox (QR code)** button. Scan the code
   with your phone camera to open https://phyphox.org/download/ and choose
-  the App Store or Google Play. The black-and-white QR image is bundled,
-  requires no Kobo internet connection, and was independently scan-verified.
+  the App Store or Google Play.
 - Refresh limit has one **High rates drain more battery** warning. Selecting
   it still explains both increased battery drain and the recommendation
   to connect to power for longer sessions.
