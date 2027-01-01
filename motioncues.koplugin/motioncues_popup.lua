@@ -64,8 +64,9 @@ function Popup:paintTo(bb,x,y)
     local b=self:_px(2)
     self:_rect(bb,l.panel,BB.COLOR_BLACK)
     self:_rect(bb,{x=l.panel.x+b,y=l.panel.y+b,w=l.panel.w-2*b,h=l.panel.h-2*b},BB.COLOR_WHITE)
+    self:_text(bb,"v"..p.version,l.version,13,"right",false)
     if self.page then
-        self:_text(bb,self.page.title,l.title,21,"left",true)
+        self:_text(bb,self.page.title,l.header_title,18,"left",true)
         if self.page.lines then
             for i,line in ipairs(self.page.lines) do
                 self:_text(bb,line,{x=l.title.x,y=l.panel.y+self:_px(48+(i-1)*23),w=l.title.w,h=self:_px(23)},15,"left",false)
@@ -85,9 +86,14 @@ function Popup:paintTo(bb,x,y)
         end
         return
     end
-    self:_text(bb,"Motion Cues",l.title,21,"left",true)
+    self:_text(bb,"Motion Cues",l.header_title,21,"left",true)
     self:_button(bb,l.toggle,p.enabled and "Motion Cues: ON" or "Motion Cues: OFF",p.enabled)
     self:_text(bb,"Status: "..p.status,l.status,12,"left",false)
+    self:_text(bb,"Cue pattern",l.pattern_label,16,"left",true)
+    self:_button(bb,l.dynamic,"Dynamic (Default)",p.config.pattern=="dynamic")
+    self:_button(bb,l.simple,"Simple",p.config.pattern=="simple")
+    self:_button(bb,l.margins,p.config.keep_in_margins and "Keep in Margins: ON (Default)" or "Keep in Margins: OFF",p.config.keep_in_margins)
+    self:_text(bb,"Off recommended • Dots may cover text",l.margin_note,13,"left",false)
     for _,r in ipairs(l.sliders) do
         local spec=r.spec
         local value=p.config[spec.key]
@@ -229,6 +235,14 @@ function Popup:onKuesTap(a,b)
         self:_setSlider(r,x);self.plugin:_flushQuickSettings()
     elseif C.contains(l.toggle,x,y) then
         self.plugin:_toggle();self:_redraw()
+    elseif C.contains(l.simple,x,y) or C.contains(l.dynamic,x,y) then
+        if self.plugin:_setPattern(C.contains(l.simple,x,y) and "simple" or "dynamic") then
+            self:_redraw(l.pattern_region)
+        end
+    elseif C.contains(l.margins,x,y) then
+        if self.plugin:_setKeepInMargins(not self.plugin.config.keep_in_margins) then
+            self:_redraw(l.margin_region)
+        end
     elseif C.contains(l.status,x,y) then
         self.plugin:_showStatus()
     elseif C.contains(l.warning,x,y) then

@@ -11,9 +11,11 @@ local Filter = require("motioncues_filter")
 local Sources = require("motioncues_sources")
 local Overlay = require("motioncues_overlay")
 local Controls = require("motioncues_controls")
+local Power = require("motioncues_power")
 
 local MotionCues = WidgetContainer:extend{
     name = "motioncues",
+    version = "0.6.0",
     is_doc_only = true,
 }
 local KEY = "motioncues_v1"
@@ -34,6 +36,8 @@ function MotionCues:init()
     if type(settings) ~= "table" then settings = {} end
     self.config = {
         enabled=settings.enabled==true,
+        pattern=validChoice(settings.pattern,{"simple","dynamic"},"dynamic"),
+        keep_in_margins=settings.keep_in_margins~=false,
         source=validChoice(settings.source,{"local","phone"},self.libra and "local" or "phone"),
         address=type(settings.address)=="string" and settings.address or "",
         fps=Controls.value(Controls.by_key.fps,settings.fps),
@@ -48,6 +52,7 @@ function MotionCues:init()
     }
     if not self.libra then self.config.source="phone" end
     self.filter = Filter.new()
+    self.power = Power.new()
     self.enabled, self.preview, self.running, self.closed, self.suspended = self.config.enabled,false,false,false,false
     self.status = self.enabled and "Enabled; waiting for book" or "Off"
     self.task = function()
@@ -110,6 +115,8 @@ function MotionCues:_resetCalibration()
     self.filter:reset()
     self.sample,self.last_sample,self.last_native_poll,self.last_draw=nil,nil,nil,nil
     self.calibration_pending=not self.preview
+    self.render_pending=false
+    self.power:reset()
 end
 function MotionCues:_calibrationComplete()
     if not self.calibration_pending or self.preview then return end
@@ -124,47 +131,68 @@ function MotionCues:_calibrationComplete()
     self.calibration_toast=toast
     UIManager:show(toast)
 end
--- Keep native sensing independent of the display limit. The next wakeup is
--- aligned with the next possible draw or sensor sample; higher refresh
--- choices no longer get rounded down to multiples of the 50ms poll interval.
+-- Independent sensor and render deadlines. Only the latest sample is used;
+-- no catch-up frames after a delayed UI task. Idle native polling is 10 Hz.
 function MotionCues:_schedule()
     local t=now()
-    local delay=0.20
+    local delay=0.20 -- still detect menus and foreground changes promptly
     if self:_foreground() then
-        delay=0.05
-        if self.last_draw then
-            local due=self.last_draw+1/self.config.fps-t
-            if due>0 then delay=math.min(delay,due) end
+        if self.paused_for_menu then
+            delay=0.05
+        elseif self.layout then
+            if self.phone then
+                delay=0.05 -- preserve the nonblocking phone transport cadence
+                if not self.phone.conn and self.phone.next-t>0.20 then
+                    delay=0.20 -- no socket work during connection backoff
+                end
+            elseif not self.preview then
+                delay=self.last_native_poll and
+                    math.max(0.005,self.last_native_poll+self.power:interval()-t) or 0.05
+            end
+            if self.preview or self.render_pending then
+                local due=self.last_draw and self.last_draw+1/self.config.fps or t+0.005
+                due=math.max(due,self.page_guard_until or 0)
+                delay=math.min(delay,math.max(0.005,due-t))
+            end
         end
-        if not self.preview and not self.phone and self.last_native_poll then
-            local due=self.last_native_poll+0.05-t
-            if due>0 then delay=math.min(delay,due) end
+        if self.next_layout_check and self.next_layout_check>t then
+            delay=math.min(delay,self.next_layout_check-t)
         end
     end
     UIManager:scheduleIn(math.max(0.005,delay),self.task)
 end
 function MotionCues:_layout()
-    -- First release supports reflowable CRengine books only: PDFs/comics
-    -- may fill the page edge, so we intentionally never cover their content.
+    -- Only reflowable books remain supported. The explicit margin override
+    -- is not a change to supported document formats.
     local doc=self.ui.document
-    if not self.ui.rolling or not doc or not doc.getPageMargins then
+    if not self.ui.rolling or not doc then
         return nil,"Open an EPUB or another reflowable book"
     end
-    local ok,m=pcall(doc.getPageMargins,doc)
-    if not ok or type(m)~="table" then return nil,"Book margins unavailable" end
-    local l=Overlay.layout(Screen:getWidth(),Screen:getHeight(),m.left,m.right,self.config.size,self.config.count)
-    if not l then return nil,"Increase both horizontal book margins" end
+    local m
+    if self.config.keep_in_margins then
+        if not doc.getPageMargins then return nil,"Book margins unavailable" end
+        local ok,value=pcall(doc.getPageMargins,doc)
+        if not ok or type(value)~="table" then return nil,"Book margins unavailable" end
+        m=value
+    end
+    local l=Overlay.layout(Screen:getWidth(),Screen:getHeight(),m and m.left,m and m.right,
+        self.config.size,self.config.count,self.config.pattern,self.config.keep_in_margins)
+    if not l then return nil,self.config.keep_in_margins and "Increase both horizontal book margins or turn off Keep in Margins" or "Display dimensions unavailable" end
     return l
 end
 function MotionCues:_setPoints(points,quality)
+    if not points then self.points_layout=nil end
     if Overlay.same(self.points,points) then return end
     local old=self.points
     self.points=points
     local reader=self:_reader()
     if not UIManager:isWidgetShown(reader) then return end
-    local regions=Overlay.regions(old,points,Screen:getWidth(),Screen:getHeight())
-    -- The page is repainted in memory; only narrow strips containing old/new
-    -- dot positions are requested from the display controller.
+    -- Bound animation requests to the original peak of 2 strips * 20 Hz.
+    -- At high rates prefer fewer rectangles even when that covers more pixels.
+    local budget=math.max(2,math.min(4,math.floor(40/self.config.fps)))
+    local regions=Overlay.regions(old,points,Screen:getWidth(),Screen:getHeight(),budget)
+    -- Repaint through KOReader; only changed dot rectangles are submitted
+    -- to its refresh queue. Do not bypass its waveform or refresh policy.
     for _,r in ipairs(regions) do
         UIManager:setDirty(reader,quality or self.config.waveform,Geom:new(r))
     end
@@ -182,6 +210,9 @@ function MotionCues:_stop(clean)
     self.calibration_pending=false
     self.sample,self.last_sample,self.last_draw,self.last_rotation,self.last_native_poll=nil,nil,nil,nil,nil
     self.paused_for_menu=false
+    self.power:reset()
+    self.render_pending=false
+    self.layout,self.next_layout_check,self.page_guard_until,self.points_layout=nil,nil,nil,nil
     if clean then self:_setPoints(nil,"ui") else self.points=nil end
 end
 function MotionCues:_start(interactive)
@@ -216,6 +247,7 @@ function MotionCues:_start(interactive)
         end
     end
     self:_resetCalibration()
+    self.layout,self.next_layout_check=layout,now()+0.5
     self.last_rotation=Screen:getRotationMode()
     self.preview_started=nil
     self.status=self.preview and "Simulated movement (test mode)" or "Calibrating / connecting"
@@ -234,15 +266,43 @@ function MotionCues:onReaderReady()
     -- No sampling takes place until the reader itself is foregrounded.
     if self.enabled then self:_start(false) end
 end
+-- Recheck book margins before every candidate redraw, and twice per second
+-- while idle. Layout queries are no longer tied to every sensor poll.
+function MotionCues:_checkLayout(t)
+    local l,problem=self:_layout()
+    self.next_layout_check=t+0.5
+    local changed=not Overlay.sameLayout(self.layout,l)
+    self.layout=l
+    if not l then
+        self.status=problem
+        self:_setPoints(nil,"ui")
+        self:_resetCalibration()
+        if self.phone then self.phone:close(); self.phone.next=0 end
+        if self.standby_lock then UIManager:allowStandby(); self.standby_lock=false end
+        return false
+    end
+    if changed then self.render_pending=self.sample~=nil end
+    if not self.standby_lock then UIManager:preventStandby(); self.standby_lock=true end
+    return true
+end
+-- These normal Reader events do not guarantee a full-area hardware refresh.
+-- Never assume the page turn erased old dots. Give KOReader a short head
+-- start, then render the latest sample with normal old/new dirty coverage.
+function MotionCues:onPageUpdate()
+    if not self.running or not self:_foreground() then return end
+    self.next_layout_check=0
+    self.page_guard_until=self.page_guard_until or now()+0.05
+end
+MotionCues.onPosUpdate=MotionCues.onPageUpdate
+
 function MotionCues:_tick()
     local t=now()
     if not self:_foreground() then
-        -- Do not draw updates over menus, highlights/dialogs or file manager.
         if not self.paused_for_menu then
             self.paused_for_menu=true
+            self.power:reset()
+            self.page_guard_until=nil
             if self.phone then self.phone:close(); self.phone.next=0 end
-            -- A one-time cleanup removes the static dots from the page behind
-            -- menus. No sensor reads or animation refreshes occur in menus.
             self:_setPoints(nil,"ui")
             if self.standby_lock then UIManager:allowStandby(); self.standby_lock=false end
         end
@@ -250,34 +310,33 @@ function MotionCues:_tick()
     end
     if self.paused_for_menu then
         self.paused_for_menu=false
-        if not self.standby_lock then UIManager:preventStandby(); self.standby_lock=true end
-        -- Keep a recent calibration after brief menu visits; stale readings
-        -- require a fresh baseline when returning to the book.
+        self.next_layout_check=0
+        self.power:reset()
         if not self.preview and (not self.last_sample or t-self.last_sample>1.0) then
             self:_resetCalibration()
         else
             self.last_native_poll,self.last_draw=nil,nil
+            self.render_pending=self.sample~=nil
         end
-    end
-    local l,problem=self:_layout()
-    if not l then
-        self.status=problem
-        self:_setPoints(nil,"ui")
-        return
     end
     local rotation=Screen:getRotationMode()
     if rotation~=self.last_rotation then
-        -- Rotation itself is a handling event; recalibrate instead of showing a large false cue.
         self.last_rotation=rotation
         self:_resetCalibration()
         self:_setPoints(nil,"ui")
+        self.next_layout_check=0
+    end
+    local layout_checked=false
+    if not self.next_layout_check or t>=self.next_layout_check-0.00001 then
+        layout_checked=true
+        if not self:_checkLayout(t) then return end
+    elseif not self.layout then return end
+    if self.page_guard_until and t>=self.page_guard_until-0.00001 then
+        self.page_guard_until=nil
     end
     if self.preview then
-        self.preview_started=self.preview_started or t
-        local phase=(t-self.preview_started)*1.8
-        self.sample={0.16*math.sin(phase),0.12*math.sin(phase*0.7),0.15*math.cos(phase*0.6)}
         self.status="Simulated movement (test mode)"
-        self.last_sample=t
+        -- Simulation has no real sensor; compute it only at render deadlines.
     else
         local x,y,z,err
         if self.phone then
@@ -285,9 +344,6 @@ function MotionCues:_tick()
             if p then
                 if p.reset or self.phone_session~=p.session then self:_resetCalibration(); self.phone_session=p.session end
                 x,y,z=Filter.rotate(p.x,p.y,p.z,self.config.phone_rotation)
-                -- The selected stock experiment reports m/s² including gravity.
-                -- Reject an implausibly small/large norm during initial calibration;
-                -- the "without g" experiment uses the same channel names.
                 local norm=math.sqrt(x*x+y*y+z*z)
                 if not self.filter.scale and (norm<6 or norm>14) then
                     self:_resetCalibration()
@@ -295,36 +351,62 @@ function MotionCues:_tick()
                     err="Use Acceleration with g; keep phone still"
                 end
             else err=e end
-        elseif not self.last_native_poll or t-self.last_native_poll>=0.05-0.00001 then
+        elseif not self.last_native_poll or t-self.last_native_poll>=self.power:interval()-0.00001 then
             self.last_native_poll=t
             x,y,z=Sources.readLocal(self.accel_path)
-            if not x then err="Accelerometer read unavailable" end
+            if not x then
+                err="Accelerometer read unavailable"
+                self.power:reset()
+            end
         end
         if x then
             self.last_sample=t
+            local previous=self.sample
             local out,status=self.filter:sample(x,y,z,t)
             self.sample=out
+            if not self.phone then self.power:observe(t,x,y,z,self.filter) end
             self.status=status or (self.phone and "Connected to phyphox" or "Onboard accelerometer active")
-            if out then self:_calibrationComplete()
-            else self.calibration_pending=true end
+            if out then
+                self:_calibrationComplete()
+                if not previous or previous[1]~=out[1] or previous[2]~=out[2] or previous[3]~=out[3] then
+                    self.render_pending=true
+                end
+            else
+                self.calibration_pending=true
+                self.render_pending=false
+                self:_setPoints(nil,"ui")
+            end
         elseif err then
             self.status=err
         end
         if self.last_sample and t-self.last_sample>1.0 then
-            -- A disconnect clears stale dots and requires a new calibration.
             self:_resetCalibration()
+            self:_setPoints(nil,"ui")
         end
     end
+    if self.page_guard_until then return end
     if self.last_draw and t-self.last_draw < 1/self.config.fps-0.00001 then return end
+    if not self.preview and not self.render_pending then return end
+    if not layout_checked and not self:_checkLayout(t) then return end
+    if self.preview then
+        self.preview_started=self.preview_started or t
+        local phase=(t-self.preview_started)*1.8
+        self.sample={0.16*math.sin(phase),0.12*math.sin(phase*0.7),0.15*math.cos(phase*0.6)}
+        self.last_sample=t
+    end
     self.last_draw=t
+    self.render_pending=false
     if not self.sample then self:_setPoints(nil,"ui"); return end
     local x,y,z=Filter.rotate(self.sample[1],self.sample[2],self.sample[3],rotation)
-    -- Dots move opposite an acceleration in screen x; device y is assumed up.
-    -- Invert controls allow correcting sensor and placement conventions.
     x=(self.config.invert_x and 1 or -1)*x
     y=(self.config.invert_y and -1 or 1)*y
     z=(self.config.invert_z and -1 or 1)*z
-    self:_setPoints(Overlay.points(l,x,y,z,self.config.gain))
+    -- Dynamic radius/visibility hysteresis uses stable IDs in every frame.
+    -- Simple retains the v0.5.5 quiet-only position hysteresis.
+    local same_layout=Overlay.sameLayout(self.points_layout,self.layout)
+    local previous=same_layout and (self.config.pattern=="dynamic" or self.power.quiet) and self.points or nil
+    self:_setPoints(Overlay.points(self.layout,x,y,z,self.config.gain,previous,self.power.quiet))
+    self.points_layout=self.layout
 end
 function MotionCues:_toggle()
     if self.enabled then
@@ -426,12 +508,37 @@ end
 function MotionCues:_showPhoneSetup()
     self:_showTextPage("Phone setup / download",PHONE_SETUP,function() self:_showAdvanced() end,{text="Download phyphox (QR code)",callback=function() self:_showPhyphoxQR() end})
 end
-local BATTERY_WARNING = "Higher refresh rates increase battery drain. For longer reading sessions, connecting your Kobo to a power source is recommended. Actual display speed depends on the e-ink panel and waveform."
+local BATTERY_WARNING = "Higher refresh rates increase battery drain. For longer reading sessions, connecting your Kobo to a power source is recommended. Dynamic may consume more power than Simple. Actual display speed depends on the e-ink panel and waveform."
 function MotionCues:_showBatteryWarning() notify(BATTERY_WARNING) end
 function MotionCues:_showStatus() notify(self.status) end
 function MotionCues:_requestCalibration()
     if self.enabled then self:_calibrate()
     else notify("Enable Motion Cues first. Calibration also runs automatically when opening a supported book.") end
+end
+function MotionCues:_setPattern(value)
+    if (value~="simple" and value~="dynamic") or self.config.pattern==value then return false end
+    self.config.pattern=value
+    self:save()
+    if G_reader_settings.flush then G_reader_settings:flush() end
+    -- Don't restart either sensor or reset calibration. The next reader
+    -- render uses the new geometry, even if the current sample is unchanged.
+    self.last_draw=nil
+    self.render_pending=self.sample~=nil
+    self.next_layout_check=0
+    return true
+end
+function MotionCues:_setKeepInMargins(value)
+    if type(value)~="boolean" or self.config.keep_in_margins==value then return false end
+    self.config.keep_in_margins=value
+    self:save()
+    if G_reader_settings.flush then G_reader_settings:flush() end
+    self.last_draw=nil
+    self.render_pending=self.sample~=nil
+    self.next_layout_check=0
+    -- A previously blocked enable attempt (zero/narrow margins) can now
+    -- start without requiring the reader to toggle the master switch.
+    if self.enabled and not self.running then self:_start(false) end
+    return true
 end
 function MotionCues:_setQuickValue(key,value)
     local spec=Controls.by_key[key]
@@ -444,6 +551,8 @@ function MotionCues:_setQuickValue(key,value)
     -- The next reader tick uses the new speed/size/gain, no restart or
     -- recalibration required. While the popup is open cues remain paused.
     self.last_draw=nil
+    self.render_pending=self.sample~=nil
+    self.next_layout_check=0
     return true
 end
 function MotionCues:_flushQuickSettings()
@@ -509,6 +618,8 @@ function MotionCues:_buttonDialog(title,rows,options)
 end
 function MotionCues:_setAdvanced(key,value,restart)
     self.config[key]=value
+    self.render_pending=self.sample~=nil
+    self.next_layout_check=0
     self:save()
     if G_reader_settings.flush then G_reader_settings:flush() end
     if restart and self.enabled then self:_restart() end
@@ -545,12 +656,22 @@ function MotionCues:_showDirection()
     })
 end
 function MotionCues:_showAbout()
-    self:_showTextPage("About / setup","Motion Cues 0.5.0 (experimental)\n\nLibra Colour: choose onboard accelerometer. Clara Colour: use Advanced options > Phone setup / download for Wi-Fi instructions.\n\nAssign Motion Cues: toggle or Motion Cues: open settings in KOReader Gesture Manager > Reader actions. No gestures are assigned automatically.\n\nThe enable setting is remembered across books and KOReader restarts. Cues pause in menus and on suspend. Only use while a passenger. Motion sickness benefit is untested.",function() self:_showAdvanced() end)
+    self:_showTextPage("About / setup","Motion Cues "..self.version.." (experimental)\n\nDynamic (default) shows four dots per edge at rest. Extra dots appear during motion. Left/right movement staggers dots; up/down movement aligns them into columns. Simple uses the original single column of dots. Dynamic may consume more power.\n\nKeep in Margins is on by default. Off is recommended for unrestricted movement within the screen-edge area; dots may cover text.\n\nLibra Colour: choose onboard accelerometer. Clara Colour: use Advanced options > Phone setup / download for Wi-Fi instructions.\n\nAssign Motion Cues: toggle or Motion Cues: open settings in KOReader Gesture Manager > Reader actions. No gestures are assigned automatically.\n\nThe enable setting is remembered across books and KOReader restarts. Cues pause in menus and on suspend. Only use while a passenger. Motion sickness benefit is untested.",function() self:_showAdvanced() end)
 end
 function MotionCues:_showAdvanced()
     local back=function() self:_showAdvanced() end
     local sources={{"phone","Phone (phyphox)"}}
     if self.libra then table.insert(sources,1,{"local","Onboard accelerometer (offline)"}) end
+    local display_row={{text="Refresh mode",callback=function()
+        self:_showChoiceDialog("Refresh mode","waveform",{{"fast","Fast (monochrome)"},{"ui","UI (quality, may be slower)"}},false,back)
+    end}}
+    -- Dynamic has a fixed four-dot resting pattern and automatic density.
+    -- Keep the saved Simple count intact, but do not show its control here.
+    if self.config.pattern=="simple" then
+        table.insert(display_row,1,{text="Dots per edge",callback=function()
+            self:_showChoiceDialog("Dots per edge","count",{{3,"3"},{4,"4"},{5,"5"}},false,back)
+        end})
+    end
     self:_buttonDialog("Motion Cues • Advanced",{
         {{text="Phone setup / download",callback=function() self:_showPhoneSetup() end}},
         {{text="Motion source",callback=function()
@@ -559,11 +680,7 @@ function MotionCues:_showAdvanced()
         {{text="Simulated movement: "..(self.preview and "ON" or "OFF"),callback=function()
             self:_preview();back()
         end}},
-        {{text="Dots per edge",callback=function()
-            self:_showChoiceDialog("Dots per edge","count",{{3,"3"},{4,"4"},{5,"5"}},false,back)
-        end},{text="Refresh mode",callback=function()
-            self:_showChoiceDialog("Refresh mode","waveform",{{"fast","Fast (monochrome)"},{"ui","UI (quality, may be slower)"}},false,back)
-        end}},
+        display_row,
         {{text="Direction / phone mounting",callback=function() self:_showDirection() end}},
         {{text="About / setup",callback=function() self:_showAbout() end}},
         {{text="← Back to quick settings",callback=function() self:_closeAdvanced() end}},

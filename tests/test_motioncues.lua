@@ -84,8 +84,281 @@ end
 local l=O.layout(1072,1448,30,30,5,4)
 local p,q=O.points(l,0,0,0,1),O.points(l,.15,.1,-.1,1)
 check(O.same(p,O.points(l,0,0,0,1)));check(not O.same(p,q))
-local regions=O.regions(p,q,1072,1448);eq(#regions,2)
-for _,r in ipairs(regions) do check(r.w<40 and r.h<1448 and r.x+r.w<=1072,"dirty strips") end
+local regions=O.regions(p,q,1072,1448);check(#regions>=1 and #regions<=10)
+for _,r in ipairs(regions) do check(r.w<40 and r.h<1448 and r.x+r.w<=1072,"dirty rectangles") end
+-- Every changed old/new circle must be covered; unchanged marks need no request.
+local function contains(r,d,w,h)
+    return r.x<=math.max(0,d.x-d.r-2) and r.y<=math.max(0,d.y-d.r-2)
+       and r.x+r.w>=math.min(w,d.x+d.r+3) and r.y+r.h>=math.min(h,d.y+d.r+3)
+end
+local function covered(rs,d,w,h)
+    for _,r in ipairs(rs) do if contains(r,d,w,h) then return true end end
+    return false
+end
+local function areaSum(rs)
+    local n=0
+    for _,r in ipairs(rs) do n=n+r.w*r.h end
+    return n
+end
+local function stripArea(a,b,w,h)
+    local bounds={}
+    for _,seq in ipairs({a or {},b or {}}) do
+        for _,d in ipairs(seq) do
+            local k=d.x<w/2 and 1 or 2
+            local r=bounds[k] or {x1=w,y1=h,x2=0,y2=0}
+            r.x1=math.min(r.x1,d.x-d.r-2);r.y1=math.min(r.y1,d.y-d.r-2)
+            r.x2=math.max(r.x2,d.x+d.r+3);r.y2=math.max(r.y2,d.y+d.r+3)
+            bounds[k]=r
+        end
+    end
+    local area=0
+    for _,r in pairs(bounds) do
+        area=area+(math.min(w,r.x2)-math.max(0,r.x1))*(math.min(h,r.y2)-math.max(0,r.y1))
+    end
+    return area
+end
+eq(#O.regions(p,p,1072,1448),0,"no refresh if every dot unchanged")
+local shifted=O.points(l,0,0,0,1)
+shifted[1].y=shifted[1].y+1
+local single=O.regions(p,shifted,1072,1448)
+eq(#single,1,"only one changed dot")
+check(covered(single,p[1],1072,1448) and covered(single,shifted[1],1072,1448))
+check(areaSum(single)<stripArea(p,shifted,1072,1448)*.05,"single dot uses much less area")
+for _,dim in ipairs({{1072,1448},{1264,1680},{1448,1072},{1680,1264}}) do
+    local w,h=dim[1],dim[2]
+    for _,n in ipairs({3,4,5}) do
+        for _,size in ipairs({3,5,7,12}) do
+            local layout=O.layout(w,h,45,45,size,n)
+            local a=O.points(layout,-1,-1,-1,1)
+            local b=O.points(layout,1,1,1,1)
+            for _,pair in ipairs({{a,b},{a,nil},{nil,b},{a,O.points(O.layout(w,h,45,45,size,n==5 and 3 or 5),0,0,0,1)}}) do
+                local budget=size==12 and 2 or (size==7 and 4 or 10)
+                local rs=O.regions(pair[1],pair[2],w,h,budget)
+                check(#rs<=budget,"refresh region budget")
+                for _,r in ipairs(rs) do
+                    check(r.x>=0 and r.y>=0 and r.x+r.w<=w and r.y+r.h<=h and r.w>0 and r.h>0,"region bounds")
+                    check(r.x+r.w<w/2 or r.x>w/2,"no crossing text")
+                end
+                -- All marks move for these transitions, except for possible
+                -- exact index matches on count changes (which are covered too).
+                for _,seq in ipairs({pair[1] or {},pair[2] or {}}) do
+                    for _,d in ipairs(seq) do check(covered(rs,d,w,h),"covers old/new mark") end
+                end
+            end
+        end
+    end
+end
+local small=O.points(l,0,0,0,1)
+local jitter=.6/(l.h*.025/0.23)
+local without=O.points(l,0,jitter,0,1)
+local with=O.points(l,0,jitter,0,1,small)
+check(small[1].y~=without[1].y,"rounding changes pixel")
+eq(small[1].y,with[1].y,"quiet hysteresis suppresses subpixel oscillation")
+check(not O.same(small,O.points(l,0,jitter*3,0,1,small)),"real displacement escapes band")
+-- Dynamic geometry: fixed quiet anchors, dispersed extras, bidirectional
+-- entry and exit through the boundaries of each margin.
+local dl=O.layout(1264,1680,45,45,7,4,"dynamic")
+local still=O.points(dl,0,0,0,1)
+local full=O.points(dl,.23,0,0,1,still)
+local reverse=O.points(dl,-.23,0,0,1,full)
+eq(#still,8,"exactly four per edge at rest")
+check(#full>8,"motion creates extra dots in the gaps")
+check(not O.same(still,full),"dynamic movement changes geometry")
+check(O.same(still,O.points(dl,0,0,0,1,still,true)),"rest has no artificial animation")
+check(O.same(still,O.points(dl,0,0,0,1,full,true)),"return to quiet grid, erase all additional dots")
+eq(#O.regions(still,still,1264,1680,4),0)
+local radii={}
+for _,d in ipairs(still) do radii[d.id]=d.r end
+local resized=false
+for _,d in ipairs(full) do if radii[d.id] and radii[d.id]~=d.r then resized=true end end
+check(resized,"visible sizes change with motion")
+local function laneMap(seq)
+    local m={}
+    for _,d in ipairs(seq) do m[d.id]=d end
+    return m
+end
+for _,margin in ipairs({12,20,30,45,80}) do
+    local lay=O.layout(1264,1680,margin,margin,5,5,"dynamic")
+    eq(lay.count,4,"Simple dot count ignored in Dynamic")
+    local rest=O.points(lay,0,0,0,1)
+    eq(#rest,8)
+    for _,direction in ipairs({1,-1}) do
+        local previous=rest
+        local entered,crossed,exited={},{},{}
+        for i=0,100 do
+            local dots=O.points(lay,direction*.23*i/100,0,0,1,previous)
+            local prior=laneMap(previous);local current=laneMap(dots)
+            for _,d in ipairs(dots) do
+                local side=math.floor(d.id/100)
+                local mx=d.x-(side==1 and 0 or lay.w-lay.right)
+                if d.id%100>=10 then
+                    if not prior[d.id] and direction*(mx-(margin-1)/2)<0 then entered[side]=true end
+                    if direction*(mx-(margin-1)/2)>0 then crossed[side]=true end
+                end
+            end
+            for _,d in ipairs(previous) do
+                if d.id%100>=10 and not current[d.id] then
+                    local side=math.floor(d.id/100)
+                    local mx=d.x-(side==1 and 0 or lay.w-lay.right)
+                    if direction*(mx-(margin-1)/2)>0 then exited[side]=true end
+                end
+            end
+            previous=dots
+        end
+        for side=1,2 do
+            check(entered[side],"increasing motion reveals extra marks from entering boundary")
+            check(crossed[side],"extra marks travel across each margin")
+            check(exited[side],"some extra marks leave opposite boundary")
+        end
+        check(O.same(rest,O.points(lay,0,0,0,1,previous,true)),"reversing to zero restores quiet pattern")
+    end
+end
+-- A count change must not repaint unrelated dots. Check both appearance
+-- and removal with identical geometry for the surviving identities.
+local only_one={{id=102,x=12,y=100,r=3}}
+local added={{id=102,x=12,y=100,r=3},{id=103,x=22,y=120,r=2}}
+local addrs=O.regions(only_one,added,1264,1680,4)
+eq(#addrs,1);check(covered(addrs,added[2],1264,1680))
+check(not covered(addrs,added[1],1264,1680),"unchanged primary not dirtied by satellite")
+local erasers=O.regions(added,only_one,1264,1680,4)
+eq(#erasers,1);check(covered(erasers,added[2],1264,1680),"disappearing satellite erased")
+local function idmap(seq)
+    local m={}
+    for _,d in ipairs(seq or {}) do check(not m[d.id],"unique dot ID");m[d.id]=d end
+    return m
+end
+local function changeCoverage(a,b,w,h)
+    local aa,bb=idmap(a),idmap(b)
+    local rs=O.regions(a,b,w,h,4)
+    check(#rs<=4,"dynamic obeys region budget")
+    for _,r in ipairs(rs) do
+        check(r.w>0 and r.h>0 and r.x>=0 and r.y>=0 and r.x+r.w<=w and r.y+r.h<=h,"region clipped")
+        check(r.x+r.w<w/2 or r.x>w/2,"region stays at edge")
+    end
+    for _,pair in ipairs({{aa,bb},{bb,aa}}) do
+        for id,d in pairs(pair[1]) do
+            local e=pair[2][id]
+            if not e or d.x~=e.x or d.y~=e.y or d.r~=e.r then
+                check(covered(rs,d,w,h),"covers changed, created or removed dot")
+            end
+        end
+    end
+end
+for _,dim in ipairs({{1072,1448},{1264,1680},{1448,1072},{1680,1264}}) do
+    local w,h=dim[1],dim[2]
+    for _,margins in ipairs({{12,12},{19,45},{20,20},{30,30},{45,30},{80,80}}) do
+        for _,size in ipairs({3,5,7,12}) do
+            for _,n in ipairs({3,4,5}) do
+                local layout=O.layout(w,h,margins[1],margins[2],size,n,"dynamic")
+                local previous
+                for _,motion in ipairs({{0,0,0},{1,0,0},{0,-1,.4},{-1,1,-1},{.02,.01,.03},{0,0,0}}) do
+                    local dots=O.points(layout,motion[1],motion[2],motion[3],1.6,previous)
+                    check(#dots>=8 and #dots<=18,"bounded field count")
+                    if motion[1]==0 and motion[2]==0 and motion[3]==0 then eq(#dots,8,"four per edge regardless of saved Simple count") end
+                    local edge_ys={{},{}}
+                    for _,d in ipairs(dots) do
+                        local ys=edge_ys[math.floor(d.id/100)]
+                        ys[#ys+1]=d.y
+                    end
+                    for _,ys in ipairs(edge_ys) do
+                        table.sort(ys)
+                        for j=2,#ys do check(ys[j]-ys[j-1]>=h*.055,"dots dispersed, not clustered side-by-side") end
+                    end
+                    for _,d in ipairs(dots) do
+                        check(d.r>=2 and d.r<=size and d.r==math.floor(d.r),"quantized radius")
+                        check(d.x==math.floor(d.x) and d.y==math.floor(d.y),"integer pixel coords")
+                        check(d.y-d.r>=0 and d.y+d.r<h,"vertical clipping")
+                        if d.id<200 then
+                            check(d.x-d.r>=0 and d.x+d.r<margins[1],"dynamic stays in left margin")
+                        else
+                            check(d.x-d.r>=w-margins[2] and d.x+d.r<w,"dynamic stays in right margin")
+                        end
+                    end
+                    changeCoverage(previous,dots,w,h)
+                    previous=dots
+                end
+                changeCoverage(previous,nil,w,h)
+            end
+        end
+    end
+end
+-- Check actual direction changes, including all entering/erased lanes.
+changeCoverage(still,full,1264,1680)
+changeCoverage(full,reverse,1264,1680)
+changeCoverage(reverse,still,1264,1680)
+-- Changing pattern must also erase removed lattice marks.
+changeCoverage(full,O.points(O.layout(1264,1680,45,45,7,4,"simple"),0,0,0,1),1264,1680)
+check(not O.sameLayout(dl,O.layout(1264,1680,45,45,7,4,"simple")),"pattern invalidates cached layout")
+-- Keep in Margins defaults on; explicit off works even without margins.
+-- Both pattern engines must remain inside the physical display edge bands.
+for _,dim in ipairs({{1072,1448},{1264,1680},{1448,1072},{1680,1264}}) do
+    local w,h=dim[1],dim[2]
+    for _,pattern in ipairs({"simple","dynamic"}) do
+        eq(O.layout(w,h,0,0,5,4,pattern),nil,"constrained mode still requires usable margins")
+        for _,size in ipairs({3,5,7,12}) do
+            local constrained=O.layout(w,h,30,30,size,4,pattern,true)
+            local unlocked=O.layout(w,h,nil,nil,size,4,pattern,false)
+            check(not unlocked.keep_in_margins)
+            eq(unlocked.left,math.floor(w*.10))
+            eq(unlocked.right,math.floor(w*.10))
+            eq(unlocked.r,size,"unlocked dots need no shrinkage for narrow book margins")
+            check(not O.sameLayout(constrained,unlocked),"toggle invalidates cached geometry")
+            local outside=false
+            local prior=O.points(constrained,0,0,0,1)
+            for _,motion in ipairs({{0,0,0},{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{.75,-1,.5}}) do
+                local dots=O.points(unlocked,motion[1],motion[2],motion[3],1.6,prior)
+                for _,d in ipairs(dots) do
+                    check(d.y-d.r>=0 and d.y+d.r<h,"unlocked vertical bounds")
+                    if d.x<w/2 then
+                        check(d.x-d.r>=0 and d.x+d.r<unlocked.left,"unlocked left edge bounds")
+                        if d.x+d.r>=30 then outside=true end
+                    else
+                        check(d.x-d.r>=w-unlocked.right and d.x+d.r<w,"unlocked right edge bounds")
+                        if d.x-d.r<w-30 then outside=true end
+                    end
+                end
+                changeCoverage(prior,dots,w,h)
+                prior=dots
+            end
+            check(outside,"unlocked mode can cross former book margin")
+            changeCoverage(prior,O.points(constrained,0,0,0,1),w,h)
+        end
+    end
+    for _,keep in ipairs({true,false}) do
+        local layout=O.layout(w,h,45,45,5,4,"dynamic",keep)
+        local function columns(dots)
+            local sets={{},{}}
+            for _,d in ipairs(dots) do sets[math.floor(d.id/100)][d.x]=true end
+            local n={0,0}
+            for side=1,2 do for _ in pairs(sets[side]) do n[side]=n[side]+1 end end
+            return n
+        end
+        local right=O.points(layout,.23*.65,0,0,1)
+        local left=O.points(layout,-.23*.65,0,0,1,right)
+        for _,dots in ipairs({right,left}) do
+            local n=columns(dots)
+            check(n[1]>1 and n[2]>1,"horizontal motion staggers Dynamic dots on both edges")
+            check(#dots>8,"horizontal movement adds dots")
+        end
+        for _,vector in ipairs({{0,.23*.65,0},{0,-.23*.65,0},{.05,.23*.8,.02},{-.05,-.23*.8,-.02}}) do
+            local dots=O.points(layout,vector[1],vector[2],vector[3],1,left,true)
+            local n=columns(dots)
+            eq(n[1],1,"vertical motion exactly aligns left column")
+            eq(n[2],1,"vertical motion exactly aligns right column")
+            check(#dots>8,"vertical movement still adds dispersed dots")
+            changeCoverage(left,dots,w,h)
+            left=dots
+        end
+    end
+end
+local Power=require("motioncues_power")
+local power=Power.new()
+for i=0,99 do power:observe(i*.05,0,0,1024,{scale=1024,base={0,0,1024}}) end
+eq(power:interval(),.1,"quiet polling")
+power:observe(5,100,0,1024,{scale=1024,base={0,0,1024}})
+eq(power:interval(),.05,"raw motion wakes active polling")
+power:reset();eq(power:interval(),.05)
+
 
 -- Nonblocking phone client simulation, including partial receive, fresh sample,
 -- frozen timestamp, timeouts and a disconnect.
@@ -219,6 +492,7 @@ package.preload["ui/widget/textwidget"]=function()
         function w:getSize() return {w=math.min(self.max_width or 10000,math.floor(#self.text*self.face.size*0.48)),h=self.face.size+3} end
         function w:paintTo(bb,x,y)
             local d=self:getSize()
+            if bb.texts then bb.texts[self.text]={x=x,y=y,w=d.w,h=d.h} end
             check(x>=0 and y>=0 and x+d.w<=screen:getWidth() and y+d.h<=screen:getHeight(),"text within screen")
         end
         function w:free() end
@@ -240,22 +514,30 @@ G_reader_settings={
 }
 reader.dialog=reader
 reader.rolling={}
-reader.document={getPageMargins=function()return {left=45,right=45} end}
+local margins=45
+local layout_reads=0
+reader.document={getPageMargins=function()layout_reads=layout_reads+1;return {left=margins,right=margins} end}
 reader.view={view_modules={},registerViewModule=function(self,n,v)self.view_modules[n]=v end}
 reader.menu={registerToMainMenu=function()end}
 local old_find,old_read=S.findLocal,S.readLocal
 S.findLocal=function()return "/mock" end
 local native_reads=0
-S.readLocal=function()native_reads=native_reads+1;return 10,30,1024 end
+local native_x=10
+local native_fail=false
+S.readLocal=function()native_reads=native_reads+1;if native_fail then return nil end;return native_x,30,1024 end
 local Plugin=dofile("motioncues.koplugin/main.lua")
 Plugin.path="motioncues.koplugin" -- matches the class path supplied by PluginLoader
 local plugin=Plugin:new{ui=reader}
+eq(plugin.version,"0.6.0","final release version")
+eq(dofile("motioncues.koplugin/_meta.lua").version,plugin.version,"metadata matches popup version")
 eq(plugin.config.source,"local")
 local items={};plugin:addToMainMenu(items);check(items.motioncues~=nil)
 eq(items.motioncues.sorting_hint,"tools","wrench menu")
 eq(items.motioncues.text,"Motion Cues")
 eq(items.motioncues.sub_item_table,nil,"wrench opens direct popup")
 eq(plugin.config.fps,4,"default refresh")
+eq(plugin.config.pattern,"dynamic","default cue pattern")
+eq(plugin.config.keep_in_margins,true,"margin containment defaults on")
 eq(actions.motioncues_toggle.event,"ToggleMotionKues")
 eq(actions.motioncues_menu.event,"ShowMotionKues")
 check(actions.motioncues_toggle.reader and actions.motioncues_menu.reader,"reader gesture actions")
@@ -270,9 +552,59 @@ local canvas={paintRect=function(_,x,y,w,h)
 end,paintCircle=function(_,x,y,r)
     check(x-r>=0 and y-r>=0 and x+r<screen:getWidth() and y+r<screen:getHeight(),"popup circle within screen")
 end}
-popup:paintTo(canvas,0,0)
+local function checkHeader(pop,heading,margin_hint)
+    canvas.texts={}
+    pop:paintTo(canvas,0,0)
+    local lay=pop.layout_data
+    local version=assert(canvas.texts["v0.6.0"],"version painted")
+    local title=assert(canvas.texts[heading],"title painted")
+    eq(title.x,lay.header_title.x,"title left aligned")
+    eq(version.x+version.w,lay.version.x+lay.version.w,"version right aligned")
+    check(title.x+title.w<=version.x,"title and version do not overlap")
+    check(version.y>=lay.panel.y and version.y+version.h<=lay.panel.y+lay.panel.h,"version inside panel")
+    local note=canvas.texts["Off recommended • Dots may cover text"]
+    if margin_hint then
+        check(note~=nil,"margin recommendation painted")
+        check(note.y>=lay.margin_note.y and note.y+note.h<=lay.sliders[1].region.y,"hint fits before refresh controls")
+    else
+        eq(note,nil,"quick settings hint absent from subpage")
+    end
+    canvas.texts=nil
+end
+checkHeader(popup,"Motion Cues",true)
 local controls=require("motioncues_controls")
 local l=popup.layout_data
+check(l.dynamic.x<l.simple.x,"Dynamic appears on left")
+tap(l.margins);eq(plugin.config.keep_in_margins,false);eq(saved.motioncues_v1.keep_in_margins,false)
+checkHeader(popup,"Motion Cues",true)
+tap(l.simple);eq(plugin.config.keep_in_margins,false,"shared override when switching to Simple")
+tap(l.dynamic);eq(plugin.config.keep_in_margins,false,"shared override when switching to Dynamic")
+tap(l.margins);eq(plugin.config.keep_in_margins,true);eq(saved.motioncues_v1.keep_in_margins,true)
+eq(plugin:_setKeepInMargins("off"),false,"reject invalid toggle value")
+tap(l.simple);eq(plugin.config.pattern,"simple");eq(saved.motioncues_v1.pattern,"simple")
+tap(l.dynamic);eq(plugin.config.pattern,"dynamic");eq(saved.motioncues_v1.pattern,"dynamic")
+plugin:_setAdvanced("count",5,false)
+tap(l.advanced)
+local advanced_names={}
+for _,row in ipairs(popup.page.buttons) do
+    for _,b in ipairs(row) do advanced_names[b.text]=true end
+end
+check(not advanced_names["Rows per edge"] and not advanced_names["Dots per edge"] and not advanced_names["Clusters per edge"],"Dynamic has no count or cluster setting")
+check(advanced_names["Refresh mode"],"Dynamic retains refresh mode")
+checkHeader(popup,popup.page.title,false)
+plugin:_closeAdvanced()
+tap(l.simple);eq(plugin.config.count,5,"Simple count survives Dynamic")
+tap(l.advanced)
+local found=false
+for _,row in ipairs(popup.page.buttons) do for _,b in ipairs(row) do if b.text=="Dots per edge" then found=true end end end
+check(found,"Simple still has dot count control")
+plugin:_closeAdvanced()
+plugin:_setAdvanced("count",4,false)
+tap(l.dynamic)
+popup:paintTo(canvas,0,0)
+eq(plugin:_setPattern("unknown"),false,"invalid pattern rejected")
+-- Run original regression sequence with the unchanged Simple pattern.
+tap(l.simple);eq(plugin.config.pattern,"simple")
 for _,row in ipairs(l.sliders) do
     for i,v in ipairs(row.spec.values) do
         tap(row.hit,controls.tick(row.spec,i,row.left,row.right))
@@ -445,18 +777,28 @@ plugin:onCloseDocument();plugin:onCloseWidget();eq(standby,0);eq(reader.view.vie
 device.model="Kobo_spaColour"
 local clara=Plugin:new{ui=reader}
 eq(clara.config.source,"phone")
+eq(clara.config.pattern,"simple","pattern stored across books and device mock")
+clara:_setPattern("dynamic")
 clara:_preview();advance(1);check(clara.enabled and clara.preview and clara.points~=nil,"Clara simulation requires no phone");clara:_toggle();eq(standby,0)
 clara:_toggle();eq(clara.enabled,true);eq(clara.running,false);eq(standby,0)
 clara.config.address="http://172.20.10.1"
 clara:save();clara:_restart();eq(standby,1);check(clara.phone~=nil)
 for i=1,55 do response_doc=snapshot(i*.05,true);step(1) end
-check(clara.points~=nil,"phone mock produces cues")
+check(clara.points~=nil and #clara.points==8,"stationary phone displays four per edge")
+for i=56,75 do response_doc=snapshot(i*.05,true);response_doc.buffer.accX.buffer={3.0};step(1) end
+check(clara.points~=nil and #clara.points>8,"moving phone produces dispersed extra cues")
+local connection=clara.phone;local calibration=clara.filter.scale
+clara:_setPattern("simple");advance(.3)
+eq(clara.phone,connection,"mode switch keeps phone transport")
+check(clara.filter.scale~=nil and calibration~=nil,"mode switch retains calibration")
+eq(#clara.points,8,"phone supports Simple too")
 clara:onCloseDocument();eq(standby,0);eq(scheduled,nil)
 -- Explicit gesture toggle and popup while reading, with persistence.
 device.model="Kobo_monza"
 saved.motioncues_v1={enabled=false,source="local",fps=12,size=7,gain=1.6}
 local gest=Plugin:new{ui=reader}
 eq(gest.config.fps,12,"upgrade preserves explicit rate")
+eq(gest.config.pattern,"dynamic","upgrade defaults to Dynamic when unset")
 eq(gest.config.size,7);eq(gest.config.gain,1.6)
 gest:onToggleMotionKues();check(gest.enabled and gest.running)
 eq(manager.message,"Motion Cues enabled")
@@ -476,9 +818,16 @@ gest:onResume();gest:onCloseDocument()
 for _,dim in ipairs({{1072,1448},{1264,1680},{1448,1072},{1680,1264}}) do
     screen.w,screen.h=dim[1],dim[2]
     local mock=assert(require("motioncues_popup"):new{plugin=gest})
-    mock:paintTo(canvas,0,0)
+    checkHeader(mock,"Motion Cues",true)
+    mock:setPage("Phone setup / download (1/3)",{})
+    checkHeader(mock,mock.page.title,false)
     local lay=mock.layout_data
     check(lay.panel.x>=0 and lay.panel.y>=0 and lay.panel.x+lay.panel.w<=dim[1] and lay.panel.y+lay.panel.h<=dim[2])
+    check(lay.simple.y+lay.simple.h<=lay.sliders[1].region.y and lay.dynamic.y+lay.dynamic.h<=lay.sliders[1].region.y,"pattern buttons above sliders")
+    check(lay.dynamic.x+lay.dynamic.w<=lay.simple.x,"Dynamic left, buttons do not overlap")
+    check(lay.pattern_region.y+lay.pattern_region.h<=lay.margins.y,"margin toggle below pattern")
+    check(lay.margin_region.y+lay.margin_region.h<=lay.sliders[1].region.y,"margin hint and toggle fit above sliders")
+    check(lay.close.y+lay.close.h<=lay.panel.y+lay.panel.h,"close fits")
     for _,r in ipairs(lay.sliders) do
         for i,v in ipairs(r.spec.values) do
             eq(controls.snap(r.spec,controls.tick(r.spec,i,r.left,r.right),r.left,r.right),v)
@@ -498,5 +847,156 @@ pmp:onKuesTap(nil,event);eq(pm.enabled,false);eq(pm.running,false)
 eq(saved.motioncues_v1.enabled,false)
 pmp:onClose();eq(pm.popup,nil)
 pm:onCloseDocument()
+-- Integrated optimization checks using the real task scheduler.
+saved.motioncues_v1={enabled=false,source="local",fps=20}
+local optimized=Plugin:new{ui=reader}
+optimized:_toggle()
+advance(6)
+check(optimized.points~=nil and optimized.power.quiet,"quiet native mode")
+eq(#optimized.points,8,"Dynamic default visible after calibration")
+local idle_reads,idle_layout,idle_dirty=native_reads,layout_reads,#dirty
+advance(10)
+local idle_count=native_reads-idle_reads
+check(idle_count>=99 and idle_count<=101,"10 Hz steady native polling: "..idle_count)
+check(layout_reads-idle_layout<=21,"idle geometry validation only twice a second")
+eq(#dirty,idle_dirty,"no display requests during stable rest")
+local wake_at=clock
+native_x=210
+advance(.1)
+eq(optimized.power:interval(),.05,"motion detected within one idle poll")
+check(clock-wake_at<=.101)
+local active_before=native_reads
+advance(.5)
+check(native_reads-active_before>=9,"20 Hz motion polling restored")
+check(#dirty>idle_dirty,"motion still animates at user-selected rate")
+optimized:onPageUpdate()
+native_x=-190
+local before_guard=#dirty
+optimized:_tick()
+eq(#dirty,before_guard,"page event does not submit a competing animation frame immediately")
+advance(.2)
+check(#dirty>before_guard,"animation resumes after page turn")
+native_x=10
+advance(10)
+eq(#optimized.points,8,"native motion settles to exactly four dots per edge")
+local rested_dirty=#dirty
+advance(2)
+eq(#dirty,rested_dirty,"no animation requests after returning to rest")
+-- Layout changed while motion is otherwise quiet: erase, release standby,
+-- and recalibrate when margins become valid again.
+margins=5
+optimized:onPosUpdate()
+advance(.6)
+eq(optimized.points,nil);eq(standby,0)
+local invalid_reads=native_reads
+advance(1)
+eq(native_reads,invalid_reads,"no sensing with inadequate margins")
+margins=45
+advance(2.2)
+check(optimized.points~=nil,"safe margins recover")
+eq(standby,1)
+native_fail=true
+advance(1.3)
+eq(optimized.points,nil,"stale native data is cleared")
+native_fail=false
+advance(2)
+check(optimized.points~=nil,"sensor reconnect recalibrates")
+optimized:onSuspend()
+eq(scheduled,nil);eq(standby,0)
+optimized:onResume();eq(optimized.power:interval(),.05,"resume starts at full sample rate")
+advance(2)
+check(optimized.points~=nil)
+-- Switch the pattern while actively reading without resetting the sensor.
+local calibrated=optimized.filter.scale
+optimized:_setPattern("simple");advance(.3)
+eq(#optimized.points,8);eq(optimized.filter.scale,calibrated)
+check(optimized.enabled and optimized.running,"Simple keeps cues enabled")
+optimized:_setPattern("dynamic");advance(.3)
+eq(#optimized.points,8,"return to Dynamic without calibration at rest")
+native_x=90
+advance(.8)
+check(#optimized.points>8,"motion increases Dynamic density")
+
+-- Simulated dynamic animation honours deadlines, no arbitrary frames.
+optimized:_preview()
+for _,fps in ipairs({4,10,20}) do
+    optimized:_setQuickValue("fps",fps)
+    local previous=optimized.last_draw
+    local draws=0
+    local orig=optimized._tick
+    optimized._tick=function(self)
+        orig(self)
+        if self.last_draw and self.last_draw~=previous then draws=draws+1;previous=self.last_draw end
+    end
+    advance(2)
+    optimized._tick=orig
+    check(draws>=fps*2-2 and draws<=fps*2+1,"dynamic simulation respects selected frame rate")
+end
+-- Verify the simulated source itself causes entry from both boundaries
+-- on both margins at the default refresh rate, not merely extreme samples.
+optimized:_setQuickValue("fps",4)
+local prev=optimized.points
+local observed={}
+for i=1,48 do
+    advance(.25)
+    local prior=laneMap(prev)
+    for _,d in ipairs(optimized.points or {}) do
+        if not prior[d.id] then
+            local side=math.floor(d.id/100)
+            local mid=side==1 and margins/2 or screen.w-margins/2
+            local key=side..(d.x<mid and "left" or "right")
+            observed[key]=true
+        end
+    end
+    prev=optimized.points
+end
+for side=1,2 do
+    check(observed[side.."left"] and observed[side.."right"],"simulation introduces visible dots on both sides of each margin")
+end
+optimized:onCloseDocument();eq(scheduled,nil);eq(standby,0)
+native_x=10
+-- Lifecycle: zero margins blocks constrained start, but not the explicit
+-- override. Re-enabling containment safely erases the wider dots and pauses.
+margins=0
+saved.motioncues_v1={enabled=false,source="local",fps=4}
+local free=Plugin:new{ui=reader}
+free:_toggle();check(free.enabled and not free.running,"constrained start blocked by zero margins")
+free:onShowMotionKues()
+local fp=free.popup
+local toggle_m=fp.layout_data.margins
+fp:onKuesTap(nil,{pos={x=toggle_m.x+toggle_m.w/2,y=toggle_m.y+toggle_m.h/2}})
+eq(free.config.keep_in_margins,false)
+check(free.running,"override recovers previously blocked enable")
+advance(.3);eq(standby,0);eq(free.points,nil)
+fp:onClose()
+local margin_probes=layout_reads
+advance(2.5)
+eq(#free.points,8,"Dynamic works in zero-margin book when unlocked")
+eq(layout_reads,margin_probes,"unlocked mode does not query book margins")
+local before_scale=free.filter.scale
+free:_setPattern("simple");advance(.5)
+eq(#free.points,8);eq(free.config.keep_in_margins,false)
+eq(free.filter.scale,before_scale,"mode switch preserves calibration")
+free:_setKeepInMargins(true);advance(.5)
+eq(free.points,nil,"turning containment back on clears dots when no margins")
+eq(standby,0)
+free:_setKeepInMargins(false);advance(2.5)
+eq(#free.points,8,"unlocked mode recovers from paused margins")
+eq(saved.motioncues_v1.keep_in_margins,false)
+free:onCloseDocument();eq(standby,0)
+local reopened=Plugin:new{ui=reader}
+eq(reopened.config.keep_in_margins,false,"override persists across books")
+local rolling=reader.rolling
+reader.rolling=nil
+eq(reopened:_layout(),nil,"margin override does not enable unsupported fixed-layout books")
+reader.rolling=rolling
+reopened:onReaderReady();advance(2.5)
+check(reopened.points~=nil,"saved override starts in next book")
+margins=45
+reopened:_setKeepInMargins(true);advance(.5)
+check(reopened.points~=nil and reopened.layout.keep_in_margins,"return to valid book margins")
+reopened:onCloseDocument();eq(standby,0);eq(scheduled,nil)
+
+print("Quiet trace: "..idle_count.." sensor reads in 10 s; no animation refreshes.")
 S.findLocal,S.readLocal=old_find,old_read
-print("PASS: "..checks.." assertions across filter, sensor parsing, HTTP, geometry, phone transport, calibration toast, slider stops, popup menu pause, gestures, and persistent lifecycle.")
+print("PASS: "..checks.." assertions across filter, sensor parsing, HTTP, geometry, phone transport, calibration toast, slider stops, popup menu pause, gestures, and persistent lifecycle, adaptive polling, refresh-region coverage, and Dynamic pattern.")

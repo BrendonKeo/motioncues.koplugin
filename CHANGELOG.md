@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.6.0
+
+- Introduced Dynamic Mode as the default: four dots per edge at rest; additional, dispersed dots appear, resize and disappear in response to motion. Horizontal motion staggers the dots, while vertical motion aligns them in single columns.
+- Retained the original Simple Mode with adjustable dot count.
+- Added Keep in Margins for both patterns, on by default. Off is recommended for unrestricted movement within the outer 10% of each screen edge, including zero-margin books; dots may cover text.
+- Placed Dynamic on the left of the cue pattern selector and added the version to the top right of the settings window.
+- Preserved the v0.5.5 power and display optimizations, 4 Hz default, saved preferences, gesture actions, onboard sensing and Wi-Fi phone support.
+
+Desktop regression tests passed, and I verified this update on Kobo hardware.
+
+## v0.5.5
+
+- Reduced native accelerometer polling from 20 Hz to 10 Hz after sustained quiet motion, with automatic return to 20 Hz when movement is detected.
+- Reduced requested display area by refreshing only changed dot regions and bounding the number of requests at higher refresh rates.
+- Reduced redundant layout queries, simulated frame computation and quiet-motion pixel jitter.
+- Improved coordination with page updates and paused sensor work when margins cannot safely display cues.
+- Kept the existing settings, gesture actions, 4 Hz default and Wi-Fi phone support.
+
+Desktop regression tests passed. Hardware battery life, ghosting and motion responsiveness still need verification.
+
 ## v0.5.0
 
 - Redesigned settings into a single window with inline advanced pages, phone address editor, setup guide and QR code.

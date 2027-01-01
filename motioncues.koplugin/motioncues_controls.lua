@@ -31,20 +31,26 @@ end
 -- Design in logical units, uniformly fit to either Kobo orientation. All
 -- touches use the same absolute rectangles as the paint operations.
 function C.layout(w,h)
-    local s=math.min(w/480,h/490)
+    local s=math.min(w/480,h/615)
     local function round(n) return math.floor(n*s+0.5) end
-    local pw,ph=round(444),round(464)
+    local pw,ph=round(444),round(589)
     local ox,oy=math.floor((w-pw)/2),math.floor((h-ph)/2)
     local function rect(x,y,width,height)
         return {x=ox+round(x),y=oy+round(y),w=round(width),h=round(height)}
     end
     local l={scale=s,panel={x=ox,y=oy,w=pw,h=ph},
-        title=rect(18,7,408,34), toggle=rect(18,48,408,42),
-        status=rect(18,94,408,26),warning=rect(18,194,408,28),
-        calibrate=rect(18,375,199,41),advanced=rect(227,375,199,41),
-        close=rect(18,424,408,30),sliders={}}
+        title=rect(18,7,408,34),
+        header_title=rect(18,7,322,34),version=rect(350,7,76,34),
+        toggle=rect(18,48,408,42),
+        status=rect(18,94,408,26),warning=rect(18,319,408,28),
+        pattern_label=rect(18,122,408,24),pattern_region=rect(18,146,408,35),
+        dynamic=rect(18,146,199,35),simple=rect(227,146,199,35),
+        margins=rect(18,190,408,35),margin_note=rect(18,226,408,19),
+        margin_region=rect(18,190,408,55),
+        calibrate=rect(18,500,199,41),advanced=rect(227,500,199,41),
+        close=rect(18,549,408,30),sliders={}}
     for i,spec in ipairs(C.specs) do
-        local y=122+(i-1)*72+(i>1 and 28 or 0)
+        local y=247+(i-1)*72+(i>1 and 28 or 0)
         local r=rect(18,y,408,72)
         l.sliders[i]={spec=spec,region=r,hit=rect(18,y+25,408,47),label=rect(18,y,408,26),
             left=ox+round(40),right=ox+round(404),
