@@ -1,13 +1,15 @@
 # Motion Cues for KOReader
 
-I developed Motion Cues to make reading in moving vehicles more comfortable. The plugin displays motion-responsive dots along the margins of a book using acceleration data from the Kobo or a connected phone.
+I developed Motion Cues to make reading in moving vehicles more comfortable. The plugin displays motion-responsive dots along the margins of a book using acceleration data from a built-in sensor or a connected phone.
 
 ## Compatibility
 
 | Device | Motion source |
 | --- | --- |
-| Kobo Libra Colour | Built-in accelerometer (offline) or phone via Wi-Fi |
-| Kobo Clara Colour | Phone via Wi-Fi using [phyphox](https://phyphox.org/download/) |
+| Kobo Libra Colour | Native accelerometer support (offline) or phone via Wi-Fi |
+| Other KOReader-compatible e-readers | Phone-based motion sensing via Wi-Fi using [phyphox](https://phyphox.org/download/) (currently enabled on the Kobo Clara Colour) |
+
+Native support is currently exclusive to the Kobo Libra Colour. Phone-based sensing does not require an onboard accelerometer. The current release is enabled on the Libra Colour and Clara Colour; other e-readers require compatibility changes and testing. I welcome community forks and contributions to expand device support.
 
 Supports reflowable books such as EPUB. PDF, comics and fixed-layout books are not supported.
 
@@ -31,11 +33,11 @@ Install through KOReader Storefront if available, or install manually:
 
 ## Setup
 
-### Libra Colour
+### Native motion sensing (Kobo Libra Colour)
 
 Select **Advanced options → Motion source → Onboard accelerometer (offline)**. Enable Motion Cues, close the settings window and hold the reader still until calibration completes.
 
-### Phone via Wi-Fi
+### Phone-based motion sensing via Wi-Fi
 
 1. Install [phyphox](https://phyphox.org/download/) on your phone. A download QR code is available under **Advanced options → Phone setup / download**.
 2. Connect both devices to the same trusted Wi-Fi network or compatible hotspot.
