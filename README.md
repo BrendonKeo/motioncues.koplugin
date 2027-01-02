@@ -17,7 +17,7 @@ Supports reflowable books such as EPUB. PDF, comics and fixed-layout books are n
 - Assignable gestures to toggle cues or open settings.
 - Automatic calibration and persistent preferences across books and restarts.
 - Integrated phone setup guide, download QR code and address editor.
-- Simulated movement for testing without a sensor.
+- Native Wi-Fi prompt when selecting the phone motion source.
 - Cues pause in menus and when the device suspends.
 - Automatic quiet-motion sensor polling and targeted display updates reduce unnecessary work.
 
@@ -25,7 +25,7 @@ Supports reflowable books such as EPUB. PDF, comics and fixed-layout books are n
 
 Install through KOReader Storefront if available, or install manually:
 
-1. Download `motioncues.koplugin-v0.6.0-final.zip` from GitHub Releases.
+1. Download `motioncues.koplugin-v0.6.1-final.zip` from GitHub Releases.
 2. Extract the `motioncues.koplugin` folder into `.adds/koreader/plugins/` on your Kobo. Replace the existing plugin folder when upgrading.
 3. Restart KOReader, open a book and select **Tools (wrench) → Motion Cues**.
 
@@ -40,10 +40,10 @@ Select **Advanced options → Motion source → Onboard accelerometer (offline)*
 1. Install [phyphox](https://phyphox.org/download/) on your phone. A download QR code is available under **Advanced options → Phone setup / download**.
 2. Connect both devices to the same trusted Wi-Fi network or compatible hotspot.
 3. In phyphox, start **Acceleration with g**, enable **Remote access** from the experiment menu and note the displayed HTTP address.
-4. In Motion Cues, select **Advanced options → Motion source → Phone (phyphox)**, then enter the displayed address under **Phone address**.
+4. In Motion Cues, select **Advanced options → Motion source → Phone (phyphox)**. Enable Wi-Fi if KOReader prompts you, connect to the shared network, then enter the displayed address under **Phone address**.
 5. Keep the phone stable, aligned with the reader and phyphox in the foreground. Enable Motion Cues, close the window and wait for calibration.
 
-Phone mode uses local HTTP without a cloud relay. Use a trusted network because phyphox remote access is not password protected. Disable remote access when finished.
+Phone mode waits for Wi-Fi without repeated prompts if you decline or disconnect. Phone mode uses local HTTP without a cloud relay. Use a trusted network because phyphox remote access is not password protected. Disable remote access when finished.
 
 ## Settings
 
@@ -57,13 +57,15 @@ Phone mode uses local HTTP without a cloud relay. Use a trusted network because 
 | Dots per edge (Simple only) | 4 | 3, 4, 5 |
 | Refresh mode | Fast | Fast, UI |
 
-**Dynamic (default):** Exactly four dots per edge at rest. During movement, additional dots appear at dispersed positions. Horizontal motion staggers dots across the edge area; vertical-dominant motion aligns them in single columns. Dots resize and appear or disappear in response to motion. Density adjusts automatically (up to nine dots per edge), and the selected dot size sets the maximum radius. There are no clusters or adjustable dot counts in this mode.
+**Dynamic (default):** Four dots per edge at rest. A repeating, virtually unbounded staggered field extends beyond both boundaries of each edge band, so dots remain visible on both edges during horizontal motion. The field moves together and reverses along the same paths; stronger motion sweeps through more columns. Vertical-dominant motion keeps dots in single aligned columns. Only visible dots are generated, and both sizes share a motion-dependent scaling factor. There are no clusters or adjustable dot counts in this mode.
 
-**Simple:** The original single-column dot pattern, recommended if you prefer fewer visual cues or want to minimize display work.
+**Simple:** The original single-column dot pattern with fixed-size dots, recommended if you prefer fewer visual cues or want to minimize display work.
 
-**Keep in Margins:** On restricts dots to book margins. Off is recommended for unrestricted cue movement and allows both patterns to move within the outer 10% of each screen edge, including books with no horizontal margins. Dots may overlap text and require larger display updates. The quiet dots still rest near the physical screen edges.
+**Dot size:** Both patterns use the same primary resting diameters when space permits: Small 12 px, Medium 20 px, Large 28 px and Extra large 40 px. Dynamic increases the primary and smaller staggered dots together during movement. Narrow margins can limit the actual size.
 
-The selected pattern and margin setting are remembered across books. Refresh rates are maximum animation update rates. Higher rates and Dynamic Mode may consume more power. Actual display speed may vary. Advanced options also include direction and phone mounting adjustments.
+**Keep in Margins:** On restricts dots to book margins. Off is recommended for unrestricted cue movement and allows both patterns to move within the outer 10% of each screen edge, including books with no horizontal margins. Dots may overlap text and require larger display updates. The quiet dots remain within the screen-edge bands; wider bands increase the spacing between staggered columns. If book margins differ in width, Dynamic uses the narrower width on both edges to keep the motion synchronized.
+
+The selected pattern and margin setting are remembered across books. Refresh rates are maximum animation update rates. Higher rates and Dynamic Mode may consume more power. Actual display speed may vary. Continuous fields draw more cues during motion; lower the refresh rate or select Simple to reduce display work. Motion follows detected acceleration rather than autonomous scrolling; the accelerometer does not measure every form of rotation. Advanced options also include direction and phone mounting adjustments.
 
 ### Gestures
 
@@ -76,8 +78,8 @@ No gestures are assigned automatically.
 
 ## Troubleshooting
 
-- **No dots or motion cues barely visible:** Try simulated movement, close the menu and widen both horizontal book margins or turn off Keep in Margins if necessary.
-- **Phone not connecting:** Check the address, shared network, remote access and local-network permissions. Keep phyphox running.
+- **No dots or motion cues barely visible:** Close the menu, calibrate while still and use a real sensor. Widen both horizontal book margins or turn off Keep in Margins if necessary.
+- **Phone not connecting:** Check that Kobo Wi-Fi is enabled and connected to the shared network, the address is correct, and phyphox remote access and local-network permissions are enabled. Keep phyphox running.
 - **Incorrect motion:** Recalibrate or adjust direction and mounting settings.
 - **Ghosting or battery drain:** Switch to Simple, lower the refresh rate or try UI refresh mode.
 
@@ -91,4 +93,4 @@ References: [KOReader](https://github.com/koreader/koreader), [FlickTurn](https:
 
 Motion Cues is experimental and its effectiveness in reducing motion sickness has not been clinically validated. Use only as a passenger and stop if discomfort increases.
 
-I developed this plugin with AI assistance and personally tested and verified v0.6.0 on Kobo hardware.
+I developed this plugin with AI assistance and personally tested and verified Motion Cues on Kobo hardware.

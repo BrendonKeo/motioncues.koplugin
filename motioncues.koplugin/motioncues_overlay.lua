@@ -1,6 +1,9 @@
 local F = require("motioncues_filter")
 local O = {}
 local function round(n) return math.floor(n + 0.5) end
+-- Preserve the existing saved slider values, but map them to more
+-- legible resting radii in both modes. Dynamic scales around these radii.
+local CUE_RADIUS={[3]=6,[5]=10,[7]=14,[12]=20}
 -- Pixel dimensions from actual CRengine page margins when constrained.
 -- Unconstrained mode opts in to the outer 10% of each screen edge, even
 -- if the book has no margins. Dots are still clipped to the screen band.
@@ -14,7 +17,10 @@ function O.layout(w,h,left,right,size,count,pattern,keep_in_margins)
         left,right=math.max(12,math.floor(w*.10)),math.max(12,math.floor(w*.10))
     end
     if left<12 or right<12 then return nil end
-    local radius=math.max(2,math.min(size,math.floor((math.min(left,right)-6)/2)))
+    local band=math.min(left,right)-1
+    -- Leave room for Simple's position buffer and use the same safe resting
+    -- radius for Dynamic, including in unequal or constrained margins.
+    local radius=math.max(2,math.min(CUE_RADIUS[size] or CUE_RADIUS[5],math.floor((band-5)/2),round(band*.44)))
     local x1,x2=math.floor(left/2),w-math.ceil(right/2)
     if not keep then
         -- Keep quiet dots near the physical edges instead of relocating
@@ -64,113 +70,81 @@ local function simplePoints(l,x,y,z,sensitivity,previous)
     end
     return pts
 end
--- Dynamic uses a continuous, sparse field across each book margin, not
--- clusters. Exactly four anchor dots line each edge at zero acceleration.
--- Motion reveals additional, independent dots in the spaces between the
--- anchors and at the ends of the field. Their lanes cross the margin from
--- either boundary, so they can grow, disappear and reappear in either
--- direction. No timer-driven animation or random motion.
-local DYNAMIC_ANCHORS={.16,.3866667,.6133333,.84}
--- Interleave widely separated heights; varying activation thresholds make
--- the field fill gradually rather than displaying all extra dots at once.
-local DYNAMIC_EXTRA={
-    {y=.085,threshold=.28,travel=.90,stagger=-1},
-    {y=.2733333,threshold=.10,travel=.85,stagger=1},
-    {y=.50,threshold=.18,travel=1.16,stagger=-1},
-    {y=.7266667,threshold=.13,travel=.95,stagger=1},
-    {y=.915,threshold=.32,travel=1.10,stagger=-1},
-}
-local function dynamicPoints(l,x,y,z,sensitivity,previous,quiet)
+-- Dynamic is a virtual repeating lattice, not a finite bank of satellites.
+-- Integer column/row coordinates extend in both directions indefinitely.
+-- Only centers inside the two visible edge bands are enumerated, regardless
+-- of how far the field is displaced. Adjacent columns alternate between large
+-- aligned rows and smaller, half-row-staggered dots. Each dot's ID is the
+-- stable edge + signed column + signed row, independent of motion direction.
+local Y_START,Y_STEP=.16,.68/3
+function O.dynamicField(l,phase_x,phase_y,spread,energy,previous,quiet)
     local pts,old_by_id={},{}
-    for _,p in ipairs(previous or {}) do if p.id then old_by_id[p.id]=p end end
-    local gain=sensitivity/0.23
-    local vx,vy,vz=F.clamp(x*gain,-1,1),F.clamp(y*gain,-1,1),F.clamp(z*gain,-1,1)
-    local energy=math.max(math.abs(vx),math.abs(vy),math.abs(vz))
-    local vertical=vy*l.h*.025
-    local depth=vz*l.h*.025
-    -- Predominantly vertical motion has a strict single-column layout.
-    -- Blend in horizontal staggering only as lateral/depth motion dominates.
-    local horizontal_strength=math.max(math.abs(vx),math.abs(vz)*.55)
-    local stagger_weight=F.clamp((horizontal_strength-math.abs(vy))/.20,0,1)
-
+    if quiet then
+        for _,p in ipairs(previous or {}) do if p.id then old_by_id[p.id]=p end end
+    end
+    -- Use the narrower margin on both edges so identical pixel displacement
+    -- and pitch are preserved even when the page has asymmetric margins.
+    -- This also guarantees only the resting column is visible at rest.
+    local band=math.min(l.left,l.right)-1
+    local pitch=band*.64
+    local dx=phase_x*band
+    local dy=phase_y*l.h
+    local depth=spread*l.h
+    local height=l.h+2*depth
+    local row_pitch=height*Y_STEP
+    -- Primary dots are full-sized even at rest. Both sizes grow together.
+    local scale=1+.15*energy
     for side=1,2 do
-        local margin=side==1 and l.left or l.right
-        local offset=side==1 and 0 or l.w-margin
-        local mirror=side==1 and -1 or 1
-        local max_r=l.r
-        local middle=(margin-1)/2
-        local lo,hi=max_r+1,margin-max_r-2
-        local anchor=l.keep_in_margins and middle or ((side==1 and l.x1 or l.x2)-offset)
-        local horizontal=F.clamp(vx+mirror*vz*.45,-1,1)
-        local travel=l.keep_in_margins and (hi-lo)/2 or (horizontal>=0 and hi-anchor or anchor-lo)
-        local common_x=F.clamp(anchor+horizontal*math.max(0,travel)*(1-.25*stagger_weight),lo,hi)
-        local aligned_x=round(common_x)
-        local function positionY(f,r,old)
-            local ny=f*l.h+vertical+(f*2-1)*depth
-            return F.clamp(stableRound(ny,quiet and energy>0 and old and old.y),r+1,l.h-r-2)
-        end
-        local function radius(target,limit,old)
-            return F.clamp(stableRound(target,energy>0 and old and old.r),2,limit)
-        end
-        for i,f in ipairs(DYNAMIC_ANCHORS) do
-            local id=side*100+i
-            local old=old_by_id[id]
-            local r=radius(max_r*(.80+.20*energy),max_r,old)
-            -- Alternate horizontal offsets for left/right acceleration.
-            -- For up/down, every dot uses exactly the same integer x.
-            local row_sign=(i+side)%2==0 and 1 or -1
-            local scatter=row_sign*math.min(margin*.15,math.max(0,(hi-lo)/3))*stagger_weight*energy
-            local nx=F.clamp(common_x+scatter,lo,hi)
-            local px=stagger_weight==0 and aligned_x or F.clamp(stableRound(nx,quiet and energy>0 and old and old.x-offset),lo,hi)
-            pts[#pts+1]={x=offset+px,y=positionY(f,r,old),r=r,id=id}
-        end
-
-        for i,slot in ipairs(DYNAMIC_EXTRA) do
-            -- Each location can be entered from either boundary. Different
-            -- IDs for the two directions make reversals erase old positions.
-            local positive_id=side*100+10+i*2
-            local negative_id=positive_id+1
-            local past_positive=old_by_id[positive_id]
-            local past_negative=old_by_id[negative_id]
-            local projection=vx+mirror*vz*.55+slot.stagger*vy*.22*stagger_weight
-            -- If components nearly cancel, retain the last direction or
-            -- let alternate slots enter from opposite sides.
-            local direction
-            if projection>.035 then direction=1
-            elseif projection<-.035 then direction=-1
-            elseif past_positive then direction=1
-            elseif past_negative then direction=-1
-            else direction=slot.stagger*mirror end
-            local id=direction==1 and positive_id or negative_id
-            local old=old_by_id[id]
-            -- Absolute zero and low-level sensor noise never show extra dots.
-            -- As intensity rises, motion advances the dot across the margin.
-            if energy>=.08 then
-                local threshold=slot.threshold
-                local progress=(energy-threshold)/(1-threshold)*slot.travel
-                local crossing_x=middle+direction*(progress-.5)*(margin-1)
-                local nx=common_x+(crossing_x-common_x)*stagger_weight
-                local available=math.min(nx-1,margin-2-nx)
-                -- In vertical motion, density still follows intensity, but
-                -- dots emerge in the gaps without moving into other lanes.
-                local in_phase=progress>=(old and -.02 or .015) and progress<=(old and 1.02 or .985)
-                if in_phase and available>=(old and 1.75 or 2.5) then
-                    local px=stagger_weight==0 and aligned_x or stableRound(nx,quiet and old and old.x-offset)
-                    local room=math.min(px-1,margin-2-px)
+        local edge=side==1 and 0 or l.w-1
+        local mirror=side==1 and 1 or -1
+        -- Coordinates in each strip are measured inward from its outer edge.
+        -- The same signed screen translation moves both lattices together.
+        local origin=band*.44+mirror*dx
+        local first_col=math.ceil((-0.5-origin)/pitch)
+        local last_col=math.floor((band+0.5-origin)/pitch)
+        for col=first_col,last_col do
+            local u=round(origin+col*pitch)
+            local px=edge+mirror*u
+            local horizontal_room=math.min(u,band-u)
+            if horizontal_room>=2 then
+                local small=col%2~=0
+                local base_r=math.max(2,round(l.r*(small and .80 or 1)*scale))
+                local row_origin=(Y_START+(small and .5 or 0)*Y_STEP)*height+dy-depth
+                -- Compute visible row indices directly as well: there is no
+                -- hard top/bottom limit or hidden-dot allocation.
+                local first_row=math.ceil((-1-row_origin)/row_pitch)
+                local last_row=math.floor((l.h+1-row_origin)/row_pitch)
+                for row=first_row,last_row do
+                    local id=string.format("%d:%d:%d",side,col,row)
+                    local old=old_by_id[id]
+                    local py=stableRound(row_origin+row*row_pitch,energy>0 and old and old.y)
+                    local room=math.min(horizontal_room,py,l.h-1-py)
                     if room>=2 then
-                        -- Grow from the entering boundary; shrink and erase
-                        -- on approach to either boundary. All radii are integers.
-                        local limit=math.min(max_r,room)
-                        local taper=F.clamp((available-1.5)/(margin*.24),0,1)
-                        local target=math.max(2,max_r*(.75+.25*energy)*(.45+.55*taper))
-                        local r=radius(target,limit,old)
-                        pts[#pts+1]={x=offset+px,y=positionY(slot.y,r,old),r=r,id=id}
+                        -- Taper at the clipping boundary, then hide the dot;
+                        -- never clamp its center or respawn it elsewhere.
+                        pts[#pts+1]={x=px,y=py,r=math.min(base_r,room),id=id,
+                            side=side,column=col,row=row}
                     end
                 end
             end
         end
     end
     return pts
+end
+local function dynamicPoints(l,x,y,z,sensitivity,previous,quiet)
+    local gain=sensitivity/.23
+    local vx,vy,vz=F.clamp(x*gain,-1,1),F.clamp(y*gain,-1,1),F.clamp(z*gain,-1,1)
+    local energy=math.max(math.abs(vx),math.abs(vy),math.abs(vz))
+    -- The sensor continues to control displacement; this is not autonomous
+    -- scrolling. Vertical-dominant samples stay in the resting column, with
+    -- depth expanding/converging aligned rows and shared radius scaling.
+    local lateral_weight=F.clamp((math.abs(vx)-math.abs(vy))/.20,0,1)
+    -- Preserve the previous response through ordinary movement. Strong
+    -- lateral input smoothly sweeps through additional virtual columns,
+    -- rather than stopping at the old two-column end of the field.
+    local strong=F.clamp((math.abs(vx)-.60)/.40,0,1)
+    local travel=1.02+1.28*strong*strong
+    return O.dynamicField(l,vx*lateral_weight*travel,vy*.21,vz*.025,energy,previous,quiet)
 end
 function O.points(l,x,y,z,sensitivity,previous,quiet)
     if not l then return nil end

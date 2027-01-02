@@ -6,7 +6,7 @@
 4. Package the plugin directory:
 
    ```sh
-   zip -r motioncues.koplugin-v0.6.0-final.zip motioncues.koplugin
+   zip -r motioncues.koplugin-v0.6.1-final.zip motioncues.koplugin
    ```
 
 5. Publish a GitHub release with the matching version tag and attach the installable ZIP. Use the changelog for release notes.

@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.6.1
+
+This is a minor bug-fix and refinement release.
+
+- Corrected Dynamic Mode pattern behavior so dots move together, remain visible on both edges and respond consistently to changes in direction.
+- Increased dot sizes in Simple and Dynamic Mode for better visibility.
+- Removed Simulated Movement because it could cause KOReader crashes.
+- Added a Wi-Fi enable prompt when switching to the phone motion source.
+
+Existing preferences are preserved when upgrading from v0.6.0.
+
 ## v0.6.0
 
 - Introduced Dynamic Mode as the default: four dots per edge at rest; additional, dispersed dots appear, resize and disappear in response to motion. Horizontal motion staggers the dots, while vertical motion aligns them in single columns.

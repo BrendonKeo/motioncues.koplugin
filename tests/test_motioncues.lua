@@ -69,8 +69,8 @@ for _,dim in ipairs({{1264,1680},{1072,1448},{1448,1072}}) do
 end
 eq(O.layout(1072,1448,5,30,5,4),nil)
 local extra=O.layout(1072,1448,30,30,12,4)
-eq(extra.r,12,"extra large fits 30px margins")
-eq(O.layout(1072,1448,45,45,7,4).r,7)
+eq(extra.r,12,"extra large shrinks to fit 30px margins")
+eq(O.layout(1072,1448,45,45,7,4).r,14,"large radius uses the new shared size")
 check(O.layout(1072,1448,12,12,12,4).r<12,"xl shrinks safely in tight margins")
 for _,m in ipairs({12,13,20,24,30,31,45,80}) do
     for _,a in ipairs({-4,0,4}) do
@@ -155,62 +155,163 @@ local with=O.points(l,0,jitter,0,1,small)
 check(small[1].y~=without[1].y,"rounding changes pixel")
 eq(small[1].y,with[1].y,"quiet hysteresis suppresses subpixel oscillation")
 check(not O.same(small,O.points(l,0,jitter*3,0,1,small)),"real displacement escapes band")
--- Dynamic geometry: fixed quiet anchors, dispersed extras, bidirectional
--- entry and exit through the boundaries of each margin.
+-- Infinite lattice: four stationary dots per edge, repeating lanes on
+-- both sides of the original column, stable IDs and common displacement.
 local dl=O.layout(1264,1680,45,45,7,4,"dynamic")
 local still=O.points(dl,0,0,0,1)
 local full=O.points(dl,.23,0,0,1,still)
 local reverse=O.points(dl,-.23,0,0,1,full)
+local medium=O.points(dl,.23*.34,0,0,1,still)
 eq(#still,8,"exactly four per edge at rest")
-check(#full>8,"motion creates extra dots in the gaps")
+check(#medium>8,"moderate lateral movement reveals staggered dots")
 check(not O.same(still,full),"dynamic movement changes geometry")
 check(O.same(still,O.points(dl,0,0,0,1,still,true)),"rest has no artificial animation")
 check(O.same(still,O.points(dl,0,0,0,1,full,true)),"return to quiet grid, erase all additional dots")
 eq(#O.regions(still,still,1264,1680,4),0)
-local radii={}
-for _,d in ipairs(still) do radii[d.id]=d.r end
-local resized=false
-for _,d in ipairs(full) do if radii[d.id] and radii[d.id]~=d.r then resized=true end end
-check(resized,"visible sizes change with motion")
 local function laneMap(seq)
     local m={}
-    for _,d in ipairs(seq) do m[d.id]=d end
+    for _,d in ipairs(seq or {}) do m[d.id]=d end
     return m
 end
-for _,margin in ipairs({12,20,30,45,80}) do
-    local lay=O.layout(1264,1680,margin,margin,5,5,"dynamic")
+local radii=laneMap(still)
+local resized=false
+for _,d in ipairs(O.points(dl,0,.23,0,1,still)) do
+    if radii[d.id] and radii[d.id].r<d.r then resized=true end
+end
+check(resized,"aligned dots resize together")
+-- Size synchrony: all fully visible marks of a size share one radius,
+-- and the smaller column uses the same motion-dependent multiplier.
+local roomy=O.layout(1264,1680,nil,nil,12,4,"dynamic",false)
+local cue_radius={[3]=6,[5]=10,[7]=14,[12]=20}
+-- All four presets have matching, more legible resting radii in both modes.
+-- Configuration values remain unchanged, and Simple has a fixed radius.
+for _,size in ipairs({3,5,7,12}) do
+    for _,keep in ipairs({true,false}) do
+        local dynamic=O.layout(1264,1680,80,80,size,4,"dynamic",keep)
+        local simple=O.layout(1264,1680,80,80,size,4,"simple",keep)
+        eq(dynamic.r,cue_radius[size],"Dynamic resting radius matches preset")
+        eq(simple.r,cue_radius[size],"Simple uses the same resting radius")
+        for _,d in ipairs(O.points(simple,.15,.1,0,1)) do eq(d.r,cue_radius[size],"Simple size stays fixed during movement") end
+        local points=O.points(dynamic,0,0,0,1)
+        eq(#points,8,"larger sizing preserves four dots per edge at rest")
+        for _,d in ipairs(points) do eq(d.r,cue_radius[size],"primary resting radius is not reduced") end
+    end
+end
+for _,margin in ipairs({12,19,30,45}) do
+    for _,preset in ipairs({3,5,7,12}) do
+        local dyn=O.layout(1264,1680,margin,80,preset,4,"dynamic",true)
+        local sim=O.layout(1264,1680,margin,80,preset,4,"simple",true)
+        eq(dyn.r,sim.r,"both modes use the same constrained radius")
+        for _,d in ipairs(O.points(dyn,0,0,0,1)) do eq(d.r,sim.r,"both modes appear the same size at rest") end
+    end
+end
+for _,v in ipairs({.34,.40,.50,.75,.90,1}) do
+    local dots=O.points(roomy,.23*v,0,0,1)
+    for _,d in ipairs(dots) do
+        local base=math.max(2,math.floor(roomy.r*(d.column%2~=0 and .80 or 1)*(1+.15*v)+.5))
+        local lo=d.side==1 and 0 or roomy.w-roomy.right
+        local hi=d.side==1 and roomy.left-1 or roomy.w-1
+        eq(d.r,math.min(base,d.x-lo,hi-d.x,d.y,roomy.h-1-d.y),"shared scale plus boundary taper")
+    end
+end
+
+for _,margin in ipairs({12,20,30,45,80,126}) do
+    local lay=O.layout(1264,1680,margin,margin,5,5,"dynamic",margin~=126)
     eq(lay.count,4,"Simple dot count ignored in Dynamic")
     local rest=O.points(lay,0,0,0,1)
     eq(#rest,8)
     for _,direction in ipairs({1,-1}) do
         local previous=rest
-        local entered,crossed,exited={},{},{}
-        for i=0,100 do
-            local dots=O.points(lay,direction*.23*i/100,0,0,1,previous)
-            local prior=laneMap(previous);local current=laneMap(dots)
+        local frames={[0]=rest}
+        local entered={{},{}}
+        for i=1,400 do
+            local dots=O.points(lay,direction*.23*i/400,0,0,1,previous)
+            frames[i]=dots
+            local prior=laneMap(previous)
+            local first_delta=nil
+            local counts={0,0}
+            local band=math.min(lay.left,lay.right)-1
             for _,d in ipairs(dots) do
-                local side=math.floor(d.id/100)
-                local mx=d.x-(side==1 and 0 or lay.w-lay.right)
-                if d.id%100>=10 then
-                    if not prior[d.id] and direction*(mx-(margin-1)/2)<0 then entered[side]=true end
-                    if direction*(mx-(margin-1)/2)>0 then crossed[side]=true end
+                local side,column=d.side,d.column
+                counts[side]=counts[side]+1
+                if prior[d.id] then
+                    local delta=d.x-prior[d.id].x
+                    check(direction*delta>=0,"all existing dots follow the same signed motion")
+                    eq(d.y,prior[d.id].y,"horizontal movement keeps staggered row heights")
+                    if first_delta then check(math.abs(delta-first_delta)<=1,"both sizes and both edges move together")
+                    else first_delta=delta end
+                else
+                    -- A new column must come through the leading boundary
+                    -- of its own strip. The inner-facing side is a real
+                    -- continuation of the same field, not a new spawn.
+                    local inward=side==1 and d.x or lay.w-1-d.x
+                    local outer=(direction==1 and side==1) or (direction==-1 and side==2)
+                    local distance=outer and inward or band-inward
+                    check(distance<=d.r+3,"entering column comes through the correct boundary")
+                    entered[side][column]=true
                 end
             end
-            for _,d in ipairs(previous) do
-                if d.id%100>=10 and not current[d.id] then
-                    local side=math.floor(d.id/100)
-                    local mx=d.x-(side==1 and 0 or lay.w-lay.right)
-                    if direction*(mx-(margin-1)/2)>0 then exited[side]=true end
-                end
-            end
+            check(counts[1]>=4 and counts[2]>=4,"neither edge loses its visual cues")
+            check(#dots<=22,"only visible field dots allocated")
             previous=dots
         end
-        for side=1,2 do
-            check(entered[side],"increasing motion reveals extra marks from entering boundary")
-            check(crossed[side],"extra marks travel across each margin")
-            check(exited[side],"some extra marks leave opposite boundary")
+        local a,b=direction==1 and -1 or 1,direction==1 and 1 or -1
+        for k=1,4 do
+            check(entered[1][a*k],"left edge sees successive repeating columns beyond the old limit")
+            check(entered[2][b*k],"right edge sees successive repeating columns beyond the old limit")
         end
-        check(O.same(rest,O.points(lay,0,0,0,1,previous,true)),"reversing to zero restores quiet pattern")
+        for i=399,0,-1 do
+            local dots=O.points(lay,direction*.23*i/400,0,0,1,previous)
+            check(O.same(dots,frames[i]),"reversal retraces the same coordinates, sizes and identities")
+            previous=dots
+        end
+        check(O.same(rest,previous),"reversing to zero restores quiet pattern")
+    end
+end
+-- Explicitly sweep hundreds of columns beyond either end of the original
+-- finite field, as well as virtual top/bottom rows. Memory and dot counts
+-- remain bounded; a far-away column keeps its identity on re-entry.
+for _,margin in ipairs({12,45,126}) do
+    local lay=O.layout(1264,1680,margin,margin,5,4,"dynamic",margin~=126)
+    for _,sign in ipairs({-1,1}) do
+        local last=nil
+        for i=0,1600 do
+            local phase=sign*i*.16
+            local dots=O.dynamicField(lay,phase,0,0,1)
+            local counts={0,0}
+            local seen={}
+            for _,d in ipairs(dots) do
+                counts[d.side]=counts[d.side]+1
+                check(not seen[d.id],"virtual identities remain unique");seen[d.id]=true
+                check(d.y-d.r>=0 and d.y+d.r<lay.h,"virtual dot y bounds")
+                if d.side==1 then check(d.x-d.r>=0 and d.x+d.r<lay.left,"virtual dot left bounds")
+                else check(d.x-d.r>=lay.w-lay.right and d.x+d.r<lay.w,"virtual dot right bounds") end
+            end
+            check(counts[1]>=4 and counts[2]>=4 and #dots<=22,"virtual lattice never runs out of dots")
+            if i==1600 then
+                local far=false
+                for _,d in ipairs(dots) do if math.abs(d.column)>=399 then far=true end end
+                check(far,"reached distant virtual column without allocating preceding columns")
+                last=dots
+            end
+        end
+        check(O.same(last,O.dynamicField(lay,sign*1600*.16,0,0,1)),"same far-away phase returns identical field")
+        local vertical=O.dynamicField(lay,0,sign*100,0,1)
+        check(#vertical>=8 and #vertical<=10,"unbounded vertical field remains aligned")
+        for _,d in ipairs(vertical) do eq(d.column,0,"far vertical displacement never staggers") end
+    end
+end
+-- Rotating a sensor can cycle its x/y acceleration components through
+-- repeated signs. Test many consecutive direction changes at the actual
+-- normalized sensor limits, not just the pure-axis points.
+for _,keep in ipairs({true,false}) do
+    local rotation_layout=O.layout(1264,1680,45,45,5,4,"dynamic",keep)
+    for i=0,1440 do
+        local phase=i*math.pi/36
+        local dots=O.points(rotation_layout,.23*math.sin(phase),.23*math.cos(phase),.05*math.sin(phase*2),1)
+        local counts={0,0}
+        for _,d in ipairs(dots) do counts[d.side]=counts[d.side]+1 end
+        check(counts[1]>=4 and counts[2]>=4,"both edges stay populated through repeated rotation-like sensor vectors")
     end
 end
 -- A count change must not repaint unrelated dots. Check both appearance
@@ -244,6 +345,20 @@ local function changeCoverage(a,b,w,h)
         end
     end
 end
+-- Size changes cover erasure and redraw in either mode, including the
+-- largest preset and narrow margin caps.
+for _,pattern in ipairs({"simple","dynamic"}) do
+    for _,keep in ipairs({true,false}) do
+        local prev=nil
+        for _,preset in ipairs({3,5,7,12,3}) do
+            local lay=O.layout(1264,1680,30,45,preset,4,pattern,keep)
+            local dots=O.points(lay,.23*.34,0,0,1)
+            changeCoverage(prev,dots,1264,1680)
+            prev=dots
+        end
+        changeCoverage(prev,nil,1264,1680)
+    end
+end
 for _,dim in ipairs({{1072,1448},{1264,1680},{1448,1072},{1680,1264}}) do
     local w,h=dim[1],dim[2]
     for _,margins in ipairs({{12,12},{19,45},{20,20},{30,30},{45,30},{80,80}}) do
@@ -253,22 +368,27 @@ for _,dim in ipairs({{1072,1448},{1264,1680},{1448,1072},{1680,1264}}) do
                 local previous
                 for _,motion in ipairs({{0,0,0},{1,0,0},{0,-1,.4},{-1,1,-1},{.02,.01,.03},{0,0,0}}) do
                     local dots=O.points(layout,motion[1],motion[2],motion[3],1.6,previous)
-                    check(#dots>=8 and #dots<=18,"bounded field count")
+                    check(#dots>0 and #dots<=22,"bounded field count")
+                    local counts={0,0}
+                    for _,d in ipairs(dots) do counts[d.side]=counts[d.side]+1 end
+                    check(counts[1]>=4 and counts[2]>=4,"both strips stay populated")
                     if motion[1]==0 and motion[2]==0 and motion[3]==0 then eq(#dots,8,"four per edge regardless of saved Simple count") end
-                    local edge_ys={{},{}}
-                    for _,d in ipairs(dots) do
-                        local ys=edge_ys[math.floor(d.id/100)]
-                        ys[#ys+1]=d.y
+                    for i,d in ipairs(dots) do
+                        for j=i+1,#dots do
+                            local other=dots[j]
+                            if d.side==other.side and math.abs(d.y-other.y)<h*.055 then
+                                -- The two outer large lanes have matching row
+                                -- heights by design; they are separated by two
+                                -- full column pitches, never a close cluster.
+                                check(math.abs(d.x-other.x)>=1.28*(math.min(layout.left,layout.right)-1)-2,"same-row marks are separated by two lane pitches")
+                            end
+                        end
                     end
-                    for _,ys in ipairs(edge_ys) do
-                        table.sort(ys)
-                        for j=2,#ys do check(ys[j]-ys[j-1]>=h*.055,"dots dispersed, not clustered side-by-side") end
-                    end
                     for _,d in ipairs(dots) do
-                        check(d.r>=2 and d.r<=size and d.r==math.floor(d.r),"quantized radius")
+                        check(d.r>=2 and d.r<=math.floor(layout.r*1.15+.5) and d.r==math.floor(d.r),"quantized radius")
                         check(d.x==math.floor(d.x) and d.y==math.floor(d.y),"integer pixel coords")
                         check(d.y-d.r>=0 and d.y+d.r<h,"vertical clipping")
-                        if d.id<200 then
+                        if d.side==1 then
                             check(d.x-d.r>=0 and d.x+d.r<margins[1],"dynamic stays in left margin")
                         else
                             check(d.x-d.r>=w-margins[2] and d.x+d.r<w,"dynamic stays in right margin")
@@ -301,7 +421,7 @@ for _,dim in ipairs({{1072,1448},{1264,1680},{1448,1072},{1680,1264}}) do
             check(not unlocked.keep_in_margins)
             eq(unlocked.left,math.floor(w*.10))
             eq(unlocked.right,math.floor(w*.10))
-            eq(unlocked.r,size,"unlocked dots need no shrinkage for narrow book margins")
+            eq(unlocked.r,cue_radius[size],"unlocked dots need no shrinkage for narrow book margins")
             check(not O.sameLayout(constrained,unlocked),"toggle invalidates cached geometry")
             local outside=false
             local prior=O.points(constrained,0,0,0,1)
@@ -328,26 +448,64 @@ for _,dim in ipairs({{1072,1448},{1264,1680},{1448,1072},{1680,1264}}) do
         local layout=O.layout(w,h,45,45,5,4,"dynamic",keep)
         local function columns(dots)
             local sets={{},{}}
-            for _,d in ipairs(dots) do sets[math.floor(d.id/100)][d.x]=true end
+            for _,d in ipairs(dots) do sets[d.side][d.x]=true end
             local n={0,0}
             for side=1,2 do for _ in pairs(sets[side]) do n[side]=n[side]+1 end end
             return n
         end
-        local right=O.points(layout,.23*.65,0,0,1)
-        local left=O.points(layout,-.23*.65,0,0,1,right)
-        for _,dots in ipairs({right,left}) do
-            local n=columns(dots)
-            check(n[1]>1 and n[2]>1,"horizontal motion staggers Dynamic dots on both edges")
-            check(#dots>8,"horizontal movement adds dots")
+        local right=O.points(layout,.23*.34,0,0,1)
+        local left=O.points(layout,-.23*.34,0,0,1,right)
+        local rn,ln=columns(right),columns(left)
+        eq(rn[1],2,"rightward field enters on the left")
+        eq(rn[2],2,"rightward field also enters at the inner-facing right edge")
+        eq(ln[2],2,"leftward field enters on the right")
+        eq(ln[1],2,"leftward field also enters at the inner-facing left edge")
+        local function spacing(dots,side)
+            local xx={}
+            for _,d in ipairs(dots) do if d.side==side then xx[d.x]=true end end
+            local a={}; for x in pairs(xx) do a[#a+1]=x end;table.sort(a);return a[2]-a[1]
         end
-        for _,vector in ipairs({{0,.23*.65,0},{0,-.23*.65,0},{.05,.23*.8,.02},{-.05,-.23*.8,-.02}}) do
-            local dots=O.points(layout,vector[1],vector[2],vector[3],1,left,true)
+        if not keep then
+            local small=O.layout(w,h,45,45,5,4,"dynamic",true)
+            check(spacing(right,1)>spacing(O.points(small,.23*.34,0,0,1),1),"unlocked margin increases lateral spacing")
+        end
+        -- On pure vertical motion, top and bottom reserve dots travel in the
+        -- same single column. Their signed identities return on reversal.
+        local initial=O.points(layout,0,0,0,1)
+        for _,sign in ipairs({1,-1}) do
+            local prev=initial
+            local frames={[0]=initial}
+            local entered=false
+            for v=1,100 do
+                local dots=O.points(layout,0,.23*sign*v/100,0,1,prev)
+                local n=columns(dots)
+                eq(n[1],1,"vertical motion exactly aligns left column")
+                eq(n[2],1,"vertical motion exactly aligns right column")
+                local prior=laneMap(prev)
+                for _,d in ipairs(dots) do
+                    eq(d.column,0,"no staggered columns enter on vertical movement")
+                    if not prior[d.id] then
+                        check(sign==1 and d.y<=d.r+4 or sign==-1 and layout.h-1-d.y<=d.r+4,"new vertical dot enters from leading boundary")
+                        entered=true
+                    else
+                        check(sign*(d.y-prior[d.id].y)>=0,"all vertical dots move together")
+                    end
+                end
+                changeCoverage(prev,dots,w,h)
+                frames[v]=dots;prev=dots
+            end
+            check(entered,"hidden vertical reserve enters")
+            for v=99,0,-1 do
+                local dots=O.points(layout,0,.23*sign*v/100,0,1,prev)
+                check(O.same(dots,frames[v]),"vertical reversal retraces the field")
+                prev=dots
+            end
+        end
+        for _,vector in ipairs({{.05,.23*.8,.02},{-.05,-.23*.8,-.02},{0,0,.23}}) do
+            local dots=O.points(layout,vector[1],vector[2],vector[3],1)
             local n=columns(dots)
-            eq(n[1],1,"vertical motion exactly aligns left column")
-            eq(n[2],1,"vertical motion exactly aligns right column")
-            check(#dots>8,"vertical movement still adds dispersed dots")
-            changeCoverage(left,dots,w,h)
-            left=dots
+            eq(n[1],1,"vertical-dominant and depth motion align left")
+            eq(n[2],1,"vertical-dominant and depth motion align right")
         end
     end
 end
@@ -525,10 +683,16 @@ local native_reads=0
 local native_x=10
 local native_fail=false
 S.readLocal=function()native_reads=native_reads+1;if native_fail then return nil end;return native_x,30,1024 end
+local wifi_on,wifi_connected,wifi_prompts,wifi_checks=true,true,0,0
+local network={}
+function network:isWifiOn() return wifi_on end
+function network:isConnected() wifi_checks=wifi_checks+1;return wifi_connected end
+function network:promptWifiOn() wifi_prompts=wifi_prompts+1 end
+package.preload["ui/network/manager"]=function()return network end
 local Plugin=dofile("motioncues.koplugin/main.lua")
 Plugin.path="motioncues.koplugin" -- matches the class path supplied by PluginLoader
 local plugin=Plugin:new{ui=reader}
-eq(plugin.version,"0.6.0","final release version")
+eq(plugin.version,"0.6.1","final release version")
 eq(dofile("motioncues.koplugin/_meta.lua").version,plugin.version,"metadata matches popup version")
 eq(plugin.config.source,"local")
 local items={};plugin:addToMainMenu(items);check(items.motioncues~=nil)
@@ -556,7 +720,7 @@ local function checkHeader(pop,heading,margin_hint)
     canvas.texts={}
     pop:paintTo(canvas,0,0)
     local lay=pop.layout_data
-    local version=assert(canvas.texts["v0.6.0"],"version painted")
+    local version=assert(canvas.texts["v0.6.1"],"version painted")
     local title=assert(canvas.texts[heading],"title painted")
     eq(title.x,lay.header_title.x,"title left aligned")
     eq(version.x+version.w,lay.version.x+lay.version.w,"version right aligned")
@@ -591,6 +755,8 @@ for _,row in ipairs(popup.page.buttons) do
 end
 check(not advanced_names["Rows per edge"] and not advanced_names["Dots per edge"] and not advanced_names["Clusters per edge"],"Dynamic has no count or cluster setting")
 check(advanced_names["Refresh mode"],"Dynamic retains refresh mode")
+for name in pairs(advanced_names) do check(not name:find("Simulated movement",1,true),"simulation setting is absent") end
+eq(plugin._preview,nil,"simulation runtime entry point removed")
 checkHeader(popup,popup.page.title,false)
 plugin:_closeAdvanced()
 tap(l.simple);eq(plugin.config.count,5,"Simple count survives Dynamic")
@@ -701,7 +867,6 @@ plugin:onShowMotionKues();eq(plugin.popup,opened)
 opened:onKuesTap(nil,{pos={x=0,y=0}});eq(plugin.popup,nil)
 -- Keep regression tests using the same production control methods.
 local enable={callback=function() plugin:_toggle() end,checked_func=function() return plugin.enabled end}
-local simulation={callback=function() plugin:_preview() end,checked_func=function() return plugin.enabled and plugin.preview end}
 local function advance(seconds)
     local finish=clock+seconds
     while scheduled and scheduled_due<=finish+0.0000001 do
@@ -717,7 +882,7 @@ plugin:onReaderReady()
 eq(plugin.running,false)
 enable.callback();check(plugin.enabled and plugin.running);eq(standby,1)
 eq(saved.motioncues_v1.enabled,true)
-step(40);check(plugin.points~=nil,"native simulation draws")
+step(40);check(plugin.points~=nil,"native sensor draws")
 eq(completion_count,1,"one initial calibration toast")
 eq(manager.message,"Motion Cues: calibration complete")
 advance(4);eq(completion_count,1,"dismissal must not trigger toast loop")
@@ -734,23 +899,21 @@ plugin:_calibrate();advance(2);eq(completion_count,before_manual+1,"manual calib
 plugin:onSuspend();eq(standby,0);eq(scheduled,nil);eq(plugin.points,nil)
 plugin:onResume();eq(standby,1);step(40);check(plugin.points~=nil)
 
--- Regression: activating simulation with real cues enabled must leave master
--- enabled and must not turn itself off after the old 12-second timeout.
-local before_simulation=completion_count
-simulation.callback()
-check(enable.checked_func() and simulation.checked_func(),"simulation leaves master enabled")
-eq(standby,1);advance(15);check(plugin.points~=nil)
-check(plugin.enabled and plugin.preview and plugin.running,"simulation remains enabled")
-eq(completion_count,before_simulation,"simulation never claims calibration completed")
--- Higher refresh choices must be accepted and the scheduler must honor
--- their deadline, not quantize every choice to 50ms.
+-- Feed changing mock accelerometer samples through the actual production
+-- sensor/filter/scheduler path, not an on-device test-mode source.
 local draws=0
 local orig_tick=plugin._tick
 plugin._tick=function(self)
-    local old=self.last_draw
+    local before=self.last_draw
     orig_tick(self)
-    if self.last_draw and self.last_draw~=old then draws=draws+1 end
+    if self.last_draw and self.last_draw~=before then draws=draws+1 end
 end
+local orig_read=S.readLocal
+S.readLocal=function(...)
+    native_reads=native_reads+1
+    return 10+200*math.sin(clock*2.1),30+120*math.sin(clock*1.3),1024
+end
+advance(1)
 for _,fps in ipairs({2,4,6,8,10,12,15,20}) do
     plugin:_setQuickValue("fps",fps)
     eq(plugin.config.fps,fps)
@@ -758,20 +921,14 @@ for _,fps in ipairs({2,4,6,8,10,12,15,20}) do
     advance(2)
     check(draws>=fps*2-2 and draws<=fps*2+1,"unexpected scheduling at "..fps.." Hz: "..draws)
 end
+S.readLocal=orig_read
+plugin._tick=orig_tick
 plugin:_setQuickValue("size",12);eq(plugin.config.size,12)
-advance(.5);eq(plugin.points[1].r,12)
-plugin:onSuspend();eq(standby,0);check(plugin.enabled and plugin.preview)
-plugin:onResume();eq(standby,1);advance(.5);check(plugin.points~=nil and simulation.checked_func())
-simulation.callback()
-check(enable.checked_func() and not simulation.checked_func(),"stop simulation returns to real source")
-eq(standby,1)
+plugin:onSuspend();eq(standby,0);check(plugin.enabled)
+plugin:onResume();eq(standby,1);advance(2);check(plugin.points~=nil)
 local native_before=native_reads
 advance(2);check(plugin.points~=nil);check(native_reads-native_before<=41,"native sampling stays near 20 Hz")
 enable.callback();eq(standby,0);eq(plugin.points,nil);eq(scheduled,nil)
--- Starting test mode from entirely off must switch master on too.
-simulation.callback();check(enable.checked_func() and simulation.checked_func())
-advance(1);check(plugin.points~=nil);enable.callback()
-eq(standby,0);eq(plugin.points,nil);eq(scheduled,nil)
 plugin:onCloseDocument();plugin:onCloseWidget();eq(standby,0);eq(reader.view.view_modules.motioncues,nil)
 -- Clara chooses phone mode, network session starts without native sensor.
 device.model="Kobo_spaColour"
@@ -779,20 +936,79 @@ local clara=Plugin:new{ui=reader}
 eq(clara.config.source,"phone")
 eq(clara.config.pattern,"simple","pattern stored across books and device mock")
 clara:_setPattern("dynamic")
-clara:_preview();advance(1);check(clara.enabled and clara.preview and clara.points~=nil,"Clara simulation requires no phone");clara:_toggle();eq(standby,0)
 clara:_toggle();eq(clara.enabled,true);eq(clara.running,false);eq(standby,0)
 clara.config.address="http://172.20.10.1"
 clara:save();clara:_restart();eq(standby,1);check(clara.phone~=nil)
 for i=1,55 do response_doc=snapshot(i*.05,true);step(1) end
 check(clara.points~=nil and #clara.points==8,"stationary phone displays four per edge")
 for i=56,75 do response_doc=snapshot(i*.05,true);response_doc.buffer.accX.buffer={3.0};step(1) end
-check(clara.points~=nil and #clara.points>8,"moving phone produces dispersed extra cues")
+check(clara.points~=nil and not O.same(clara.points,O.points(clara.layout,0,0,0,clara.config.gain)),"moving phone produces responsive cues")
 local connection=clara.phone;local calibration=clara.filter.scale
 clara:_setPattern("simple");advance(.3)
 eq(clara.phone,connection,"mode switch keeps phone transport")
 check(clara.filter.scale~=nil and calibration~=nil,"mode switch retains calibration")
 eq(#clara.points,8,"phone supports Simple too")
 clara:onCloseDocument();eq(standby,0);eq(scheduled,nil)
+-- Native Wi-Fi prompt and no network transport or standby lock while offline.
+device.model="Kobo_monza"
+saved.motioncues_v1={enabled=false,source="local",address="http://172.20.10.1",fps=4}
+wifi_on,wifi_connected=false,false
+local wifi_test=Plugin:new{ui=reader}
+local function chooseSource(name)
+    wifi_test:onShowMotionKues()
+    wifi_test:_showAdvanced()
+    button(wifi_test.popup.page,"Motion source").callback()
+    button(wifi_test.popup.page,name).callback()
+end
+local prompt_count=wifi_prompts
+chooseSource("Phone (phyphox)")
+eq(wifi_prompts,prompt_count+1,"selecting phone prompts through KOReader")
+eq(wifi_test.config.source,"phone")
+eq(wifi_test.config.address,"http://172.20.10.1","keeps saved address")
+wifi_test.popup:onClose()
+local opened_sockets=tcp_open
+wifi_test:_toggle()
+check(wifi_test.running and wifi_test.waiting_wifi,"phone waits for Wi-Fi")
+eq(standby,0,"disconnected phone does not hold standby")
+advance(3)
+eq(tcp_open,opened_sockets,"no socket attempts while Wi-Fi is off")
+eq(wifi_prompts,prompt_count+1,"no repeated prompts after decline")
+-- Wi-Fi enabled but not yet connected: still no socket attempts.
+wifi_on=true
+chooseSource("Phone (phyphox)")
+eq(wifi_prompts,prompt_count+1,"radio already on: no redundant native enable prompt")
+wifi_test.popup:onClose()
+advance(2)
+eq(tcp_open,opened_sockets)
+eq(standby,0)
+wifi_connected=true
+for i=1,90 do response_doc=snapshot(200+i*.05,true);step(1) end
+check(wifi_test.points~=nil and not wifi_test.waiting_wifi,"connected phone resumes with saved address")
+eq(standby,1)
+chooseSource("Phone (phyphox)")
+eq(wifi_prompts,prompt_count+1,"no prompt while Wi-Fi connected")
+wifi_test.popup:onClose()
+wifi_on,wifi_connected=false,false
+advance(1.5)
+eq(wifi_test.points,nil);eq(standby,0)
+check(wifi_test.waiting_wifi)
+opened_sockets=tcp_open;advance(2);eq(tcp_open,opened_sockets)
+eq(wifi_prompts,prompt_count+1,"link loss never prompts")
+wifi_test:onSuspend();eq(scheduled,nil);eq(standby,0)
+wifi_test:onResume();advance(2)
+eq(wifi_prompts,prompt_count+1,"resume never prompts")
+eq(tcp_open,opened_sockets,"resume while disconnected leaves sockets closed")
+
+chooseSource("Onboard accelerometer")
+wifi_test.popup:onClose()
+local link_checks=wifi_checks
+advance(2)
+check(wifi_test.points~=nil,"switching back to local sensor works offline")
+eq(wifi_checks,link_checks,"local sensor does not query Wi-Fi")
+eq(wifi_on,false,"switching source never changes Wi-Fi")
+wifi_test:onCloseDocument();eq(standby,0);eq(scheduled,nil)
+wifi_on,wifi_connected=true,true
+
 -- Explicit gesture toggle and popup while reading, with persistence.
 device.model="Kobo_monza"
 saved.motioncues_v1={enabled=false,source="local",fps=12,size=7,gain=1.6}
@@ -915,10 +1131,13 @@ optimized:_setPattern("dynamic");advance(.3)
 eq(#optimized.points,8,"return to Dynamic without calibration at rest")
 native_x=90
 advance(.8)
-check(#optimized.points>8,"motion increases Dynamic density")
+check(not O.same(optimized.points,O.points(optimized.layout,0,0,0,1)),"motion changes Dynamic field")
 
--- Simulated dynamic animation honours deadlines, no arbitrary frames.
-optimized:_preview()
+-- Exercise render deadlines with changing real-source mock samples; the
+-- removed simulation has no runtime code path or UI toggle.
+local orig_read=S.readLocal
+S.readLocal=function() native_reads=native_reads+1;return 10+200*math.sin(clock*2.1),30+100*math.sin(clock*1.3),1024 end
+advance(1)
 for _,fps in ipairs({4,10,20}) do
     optimized:_setQuickValue("fps",fps)
     local previous=optimized.last_draw
@@ -930,29 +1149,9 @@ for _,fps in ipairs({4,10,20}) do
     end
     advance(2)
     optimized._tick=orig
-    check(draws>=fps*2-2 and draws<=fps*2+1,"dynamic simulation respects selected frame rate")
+    check(draws>=fps*2-2 and draws<=fps*2+1,"dynamic sensor-driven animation respects selected frame rate")
 end
--- Verify the simulated source itself causes entry from both boundaries
--- on both margins at the default refresh rate, not merely extreme samples.
-optimized:_setQuickValue("fps",4)
-local prev=optimized.points
-local observed={}
-for i=1,48 do
-    advance(.25)
-    local prior=laneMap(prev)
-    for _,d in ipairs(optimized.points or {}) do
-        if not prior[d.id] then
-            local side=math.floor(d.id/100)
-            local mid=side==1 and margins/2 or screen.w-margins/2
-            local key=side..(d.x<mid and "left" or "right")
-            observed[key]=true
-        end
-    end
-    prev=optimized.points
-end
-for side=1,2 do
-    check(observed[side.."left"] and observed[side.."right"],"simulation introduces visible dots on both sides of each margin")
-end
+S.readLocal=orig_read
 optimized:onCloseDocument();eq(scheduled,nil);eq(standby,0)
 native_x=10
 -- Lifecycle: zero margins blocks constrained start, but not the explicit

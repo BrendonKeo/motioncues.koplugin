@@ -52,14 +52,37 @@ but broadens the update area; panel behavior and battery life need
 physical testing. Dynamic continues to use a maximum of four regions per
 candidate frame at 4 Hz and two at 20 Hz.
 
+## v0.6.1: pattern fixes and larger cues
+
+The same ten-second mock motion trace exercises both patterns with margin
+containment on and off. Both modes now use primary resting diameters of
+12, 20, 28 and 40 pixels when the available edge band permits.
+
+| Rate | Dynamic: margins on | Dynamic: margins off | Simple: margins on | Simple: margins off |
+| --- | --- | --- | --- | --- |
+| 4 Hz | 3,448,470 | 5,438,030 | 1,440,964 | 1,661,222 |
+| 10 Hz | 7,426,658 | 10,210,495 | 3,019,354 | 3,427,348 |
+| 20 Hz | 18,288,706 | 37,429,511 | 6,391,278 | 8,347,043 |
+
+Values are summed requested rectangle pixel areas, not measured physical
+refreshes or battery consumption. The wider and larger cues increase the
+moving workload compared with v0.6.0. The per-frame refresh request cap,
+adaptive quiet polling and zero animation requests at rest remain unchanged.
+
+The regression suite verifies bounded allocations, consistent dot motion,
+complete dirty coverage and visibility on both edges through repeated motion.
+Use the 4 Hz default or choose a smaller dot size to reduce display work.
+
 ## Suggested hardware regression checks
 
 - **Libra Colour:** Check calibration, active motion after a stationary
   interval, each refresh rate (particularly 4 and 20 Hz), page turns,
   suspend/resume, rotations, menu and gesture actions.
 - **Phone mode:** Verify phyphox connection, disconnect/reconnect and
-  setup on a compatible device, preferably Clara Colour if available.
-- **Patterns:** Switch between Simple and Dynamic, test narrow margins, all sizes and Simple counts; verify exactly four dots per edge in Dynamic after motion settles; verify dots appear and disappear at the edges, stay in book margins when containment is on, and move into the wider edge area when off.
+  setup on a compatible device, preferably Clara Colour if available. Test
+  the Wi-Fi prompt with Wi-Fi off, declining the prompt, connection recovery
+  and switching back to onboard sensing.
+- **Patterns:** Switch between Simple and Dynamic, test narrow margins, all sizes and Simple counts; verify exactly four dots per edge in Dynamic after motion settles; verify that the repeating field remains visible on both edges during horizontal motion and that dots enter from the correct band boundary, and that vertical motion stays aligned. Compare containment on and off.
 - **Display:** Check for residual dots, flashing, stuttering and ghosting
   at low and high refresh limits, with both Fast and UI modes.
 - **Battery:** Compare Simple and Dynamic under the same brightness, book,
