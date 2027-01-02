@@ -6,10 +6,23 @@ I developed Motion Cues to make reading in moving vehicles more comfortable. The
 
 | Device | Motion source |
 | --- | --- |
-| Kobo Libra Colour | Native accelerometer support (offline) or phone via Wi-Fi |
-| Other KOReader-compatible e-readers | Phone-based motion sensing via Wi-Fi using [phyphox](https://phyphox.org/download/) (currently enabled on the Kobo Clara Colour) |
+| Kobo Libra Colour | Confirmed native accelerometer support (offline) or phone via Wi-Fi |
+| Other KOReader-compatible e-readers | Phone-based motion sensing via Wi-Fi using [phyphox](https://phyphox.org/download/) |
 
-Native support is currently exclusive to the Kobo Libra Colour. Phone-based sensing does not require an onboard accelerometer. The current release is enabled on the Libra Colour and Clara Colour; other e-readers require compatibility changes and testing. I welcome community forks and contributions to expand device support.
+I have personally verified native motion sensing on the Kobo Libra Colour. Community members have also confirmed that phone-based motion sensing works on other e-readers. Compatibility may vary by device and plugin build.
+
+### Potential native support
+
+Other Kobo devices with automatic screen rotation may be candidates for native motion sensing:
+
+- Kobo Libra 2
+- Kobo Libra H2O
+- Kobo Forma
+- Kobo Sage
+- Kobo Elipsa
+- Kobo Elipsa 2E
+
+These models have automatic screen rotation ([Kobo screen orientation guide](https://help.kobo.com/hc/en-us/articles/360019141453-Lock-your-eReader-s-screen-orientation); [Elipsa 2E user guide, p. 30](https://readingtrolls.com/wp-content/uploads/2023/07/Kobo_Elipsa_2E_Stylus_2_EN.pdf#page=30)), but native Motion Cues support has not been verified on them. Device-specific sensor access and plugin changes may be needed. I welcome community forks and contributions to expand native support.
 
 Supports reflowable books such as EPUB. PDF, comics and fixed-layout books are not supported.
 
@@ -28,7 +41,7 @@ Supports reflowable books such as EPUB. PDF, comics and fixed-layout books are n
 Install through KOReader Storefront if available, or install manually:
 
 1. Download `motioncues.koplugin-v0.6.1-final.zip` from GitHub Releases.
-2. Extract the `motioncues.koplugin` folder into `.adds/koreader/plugins/` on your Kobo. Replace the existing plugin folder when upgrading.
+2. Extract the `motioncues.koplugin` folder into your KOReader plugins directory (`.adds/koreader/plugins/` on Kobo). Replace the existing plugin folder when upgrading.
 3. Restart KOReader, open a book and select **Tools (wrench) → Motion Cues**.
 
 ## Setup
@@ -81,7 +94,7 @@ No gestures are assigned automatically.
 ## Troubleshooting
 
 - **No dots or motion cues barely visible:** Close the menu, calibrate while still and use a real sensor. Widen both horizontal book margins or turn off Keep in Margins if necessary.
-- **Phone not connecting:** Check that Kobo Wi-Fi is enabled and connected to the shared network, the address is correct, and phyphox remote access and local-network permissions are enabled. Keep phyphox running.
+- **Phone not connecting:** Check that your e-reader’s Wi-Fi is enabled and connected to the shared network, the address is correct, and phyphox remote access and local-network permissions are enabled. Keep phyphox running.
 - **Incorrect motion:** Recalibrate or adjust direction and mounting settings.
 - **Ghosting or battery drain:** Switch to Simple, lower the refresh rate or try UI refresh mode.
 
